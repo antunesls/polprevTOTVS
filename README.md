@@ -69,6 +69,29 @@ Quando `output/metrics.json` existir, a criacao de regras e privilegios passa a 
 
 ---
 
+## Modo Organizacional (Camadas / Tiers 1-4)
+
+No modo `organizational_layer`, em vez de uma regra por usuario, o sistema organiza os privilegios em **4 camadas**:
+
+| Tier | Descricao | Regra gerada |
+|------|-----------|--------------|
+| **Tier 1** | Rotinas comuns a TODOS os usuarios | `P_<empresa>` |
+| **Tier 2** | Rotinas comuns por departamento | `P_<departamento>` |
+| **Tier 3** | Conjuntos funcionais cross-departamento | `P_CJ_<dominio>` / `P_PF_<depto>_NN` |
+| **Tier 4** | Rotinas exclusivas por usuario | `P_US_<login>` |
+
+O script de saida e `output/<empresa>_organizacional.sql` e inclui `INSERT`s em `SYS_RULES`, `SYS_RULES_FEATURES`, `SYS_RULES_TRANSACT` e `SYS_RULES_USR_RULES`.
+
+### Regras aplicadas na construcao dos Tiers
+
+- **Exclusao de administradores**: usuarios cujo `user_id` esteja em `IGNORED_USER_IDS` (padrao `000000`), cujo login esteja em `IGNORED_USER_LOGINS` (padrao `ADMINISTRADOR`, `ADMIN`) ou que pertencam a um grupo em `IGNORED_USER_GROUP_IDS` sao removidos da analise (nao entram em nenhum Tier nem no prompt da LLM).
+- **Tier 3 apenas para rotinas com > 5 usuarios**: rotina usada por 5 ou menos usuarios e rebaixada para o Tier 4 (individual) de cada usuario que a possui. O corte (`TIER3_MIN_ROUTINE_USERS = 6`) e fixo.
+- **Promocao por departamento dominante**: se um conjunto do Tier 3 tiver uma proporcao de membros de um mesmo departamento >= `TIER3_MAJORITY_DEPT_RATIO` (padrao `0.90`, configuravel no menu), as rotinas do conjunto sobem para o privilegio do departamento (Tier 2); a minoria (de outros departamentos) recebe a rotina no Tier 4.
+- **Consolidacao de conjuntos com membros identicos**: conjuntos do Tier 3 que compartilham exatamente os mesmos membros sao fundidos em um unico conjunto (nome `P_CJ_<departamento dominante>`), unindo as rotinas.
+- **Grupo de negacao `*`**: quando `LINK_NEGATION_GROUP` esta habilitado (padrao `True`), o script vincula os usuarios mantidos ao grupo de negacao `*` em `SYS_USR_GROUPS` (negacao por padrao). O grupo `*` ja existe no padrao do Protheus; apenas os vinculos sao gerados, de forma idempotente (`IF NOT EXISTS`).
+
+---
+
 ## Arquitetura
 
 ```
@@ -76,16 +99,29 @@ polprevTOTVS/
 ├── run.py                          # CLI principal (menu interativo, ASCII art, spinner)
 ├── polprevTOTVS.ps1                # Script PowerShell para setup (venv + execução)
 ├── requirements.txt                # pyodbc>=5.0.0
+├── config_user.json                # (gerado) Configurações persistidas pelo menu
 ├── src/
-│   ├── __init__.py
-│   ├── config.py                   # DB_CONFIG, SCHEMA_TABLES, OUTPUT_DIR
+│   ├── config.py                   # DB_CONFIG, SCHEMA_TABLES, OUTPUT_DIR e parâmetros
 │   ├── database.py                 # Conexão MSSQL, fetch_dicts, fetch_all
 │   ├── discovery.py                # Descoberta de colunas via INFORMATION_SCHEMA
 │   ├── user_mapper.py              # Mapeamento principal (menus, rotinas, privilégios, ACBROWSE)
-│   ├── privilege_generator.py      # Geração de script SQL para SYS_RULES
+│   ├── privilege_generator.py      # Geração de script SQL para SYS_RULES (per_user + grupo de negação)
+│   ├── organizational_privileges.py# Geração do SQL por camadas (Tiers 1-4)
+│   ├── tier3.py                    # Lógica dos conjuntos funcionais / perfis / tier4
+│   ├── consolidated_inventory.py   # Inventário consolidado de regras (delta / admin)
+│   ├── llm_categorizer.py          # Sugestão de conjuntos funcionais e aliases de depto via LLM
 │   ├── menu_generator.py           # Geração de menu canônico por módulo e vínculos
 │   ├── dashboard.py                # Geração de dashboard HTML (Chart.js)
+│   ├── html_report.py              # Dashboard interativo de clusters (Tiers)
+│   ├── html_admin.py               # Admin Panel do inventário consolidado
+│   ├── department_validation_report.py # Relatório HTML por departamento
+│   ├── data_exporter.py            # Export das tabelas para JSON (modo offline)
+│   ├── data_importer.py            # Import do JSON exportado (modo offline)
+│   ├── telemetry_analyzer.py       # Análise de telemetria de rotinas
+│   ├── api_validator.py            # Validação/saneamento via API do Protheus
+│   ├── file_logger.py              # Logging em arquivo
 │   └── diagnose_columns.py         # Diagnóstico de colunas vs candidatos
+├── tests/                          # Testes unitários (unittest/pytest)
 ├── tools/                          # Utilitários manuais e scripts auxiliares
 │   ├── analyze_acbrowse.py         # Inspeção ad hoc de overrides ACBROWSE
 │   ├── check_disabled.py           # Checagem pontual de permissões em relatório JSON
@@ -93,7 +129,9 @@ polprevTOTVS/
 └── output/                         # (gerado) Relatórios e dashboard
     ├── {login}_access.json
     ├── {login}_privileges.sql
-    └── dashboard.html
+    ├── {empresa}_organizacional.sql
+    ├── dashboard.html
+    └── departamentos/*.html
 ```
 
 ---
@@ -267,13 +305,15 @@ python run.py
 ### Menu interativo
 
 ```
-╔══════════════════════════════════════════╗
-║  1 │ Apenas mapear acessos              ║
-║  2 │ Mapear + Gerar privilégios         ║
-║  3 │ Mapear + Dashboard HTML            ║
-║  6 │ Relatório por departamento         ║
-║  0 │ Sair                               ║
-╚══════════════════════════════════════════╝
+╔════════════════════════════════════════════════════╗
+║  1 │ Mapear acessos de usuarios (Wizard)           ║
+║  2 │ Ferramentas (exportar/importar/limpar)        ║
+║  3 │ Camadas organizacionais (modo organizacional) ║
+║  4 │ Parametrizacao                                ║
+║  5 │ Validacao API (Protheus)                      ║
+║  6 │ Relatorio por departamento (modo organizacional)║
+║  0 │ Sair                                          ║
+╚════════════════════════════════════════════════════╝
 
 Opcao: 1
 
@@ -296,26 +336,26 @@ No modo `organizational_layer`, a opção `6` gera apenas os arquivos em `output
 
 ## Configuração
 
-Editar `src/config.py`:
+As configurações ficam centralizadas em `src/config.py` (valores padrão) e são persistidas em `config_user.json` quando você usa a opção **Salvar configurações** no menu de Parametrização. O menu (opção `4`) permite editar tudo sem tocar em código, com descrição e exemplo para cada parâmetro.
 
-```python
-DB_CONFIG = {
-    "server": "localhost",
-    "database": "TOTVS_2510",
-    "username": "TOTVS12",
-    "password": "TOTVS12",
-    "driver": "ODBC Driver 17 for SQL Server",
-}
+Principais parâmetros:
 
-OUTPUT_DIR = "output"
-
-SCHEMA_TABLES = [
-    "SYS_USR", "SYS_USR_MODULE", "SYS_USR_ACCESS", "SYS_USR_GROUPS",
-    "SYS_GRP_GROUP", "SYS_RULES", "SYS_RULES_FEATURES", "SYS_RULES_BUTTONS",
-    "SYS_RULES_GRP_RULES", "SYS_RULES_USR_RULES",
-    "MPMENU_MENU", "MPMENU_ITEM", "MPMENU_FUNCTION", "MPMENU_I18N",
-]
-```
+| Parâmetro | Padrão | Descrição |
+|-----------|--------|-----------|
+| `DB_CONFIG` | `localhost/TOTVS_2510` | Conexão MSSQL (server, database, username, password, driver) |
+| `PRIVILEGE_MODE` | `per_user` | `per_user` (uma regra por usuário) ou `organizational_layer` (Tiers 1-4) |
+| `EMPRESA_NAME` | vazio | Nome da empresa (prefixo da regra geral `P_<empresa>`) |
+| `LLM_API_KEY` / `LLM_MODEL` / `LLM_BASE_URL` | vazio | API de IA para gerar os conjuntos funcionais do Tier 3 |
+| `CLUSTER_SIMILARITY_THRESHOLD` | `0.4` | Similaridade mínima (Jaccard) para agrupar usuários em um conjunto manual |
+| `MIN_CLUSTER_SIZE` | `2` | Número mínimo de usuários para validar um conjunto |
+| `IGNORE_SINGLE_USER_DEPARTMENTS` | `True` | Ignora departamentos com 1 único usuário no cálculo de rotinas comuns (Tier 2) |
+| `IGNORED_USER_GROUP_IDS` | `["000000"]` | IDs de grupos cujos usuários saem da análise |
+| `IGNORED_USER_IDS` | `["000000"]` | `user_id` do administrador mestre (removido da análise) |
+| `IGNORED_USER_LOGINS` | `["ADMINISTRADOR", "ADMIN"]` | Logins de administrador (removidos da análise) |
+| `TIER3_MAJORITY_DEPT_RATIO` | `0.90` | Proporção mínima de um depto para promover um Tier 3 ao Tier 2 |
+| `LINK_NEGATION_GROUP` | `True` | Vincula os usuários mantidos ao grupo de negação `*` |
+| `API_CONFIG` | desativado | Integração com a API do Protheus (base URL, usuário/senha/token, tenant, módulo, SSL, timeout) |
+| `FILE_LOGGING_ENABLED` / `LOG_DIR` | `True` / `output/logs` | Gravação de logs em arquivo |
 
 > **Nota:** `MP_SYSTEM_PROFILE` não está em `SCHEMA_TABLES` pois é consultada dinamicamente via SQL direto.
 
