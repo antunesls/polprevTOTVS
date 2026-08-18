@@ -6,7 +6,7 @@ from unittest.mock import patch
 from src.config import SCHEMA_TABLES
 from src.diagnose_columns import CANDIDATES
 from src.organizational_privileges import OrganizationalPrivilegeGenerator
-from src.privilege_generator import PrivilegeGenerator
+from src.privilege_generator import PrivilegeGenerator, build_negation_group_section
 
 
 SCHEMA = {
@@ -36,6 +36,11 @@ SCHEMA = {
     "SYS_RULES_USR_RULES": [
         {"COLUMN_NAME": "USER_ID", "CHARACTER_MAXIMUM_LENGTH": None},
         {"COLUMN_NAME": "USR_RL_ID", "CHARACTER_MAXIMUM_LENGTH": None},
+    ],
+    "SYS_USR_GROUPS": [
+        {"COLUMN_NAME": "USR_ID", "CHARACTER_MAXIMUM_LENGTH": None},
+        {"COLUMN_NAME": "USR_GRUPO", "CHARACTER_MAXIMUM_LENGTH": 10},
+        {"COLUMN_NAME": "D_E_L_E_T_", "CHARACTER_MAXIMUM_LENGTH": 1},
     ],
 }
 
@@ -271,6 +276,64 @@ class DeltaSqlTest(unittest.TestCase):
         self.assertIn("SOFT DELETE", sql)
         self.assertIn("ATENCAO", sql)
         self.assertIn("D_E_L_E_T_", sql)
+
+
+class NegationGroupTest(unittest.TestCase):
+    def _resolve_col(self, table, candidates):
+        columns = {
+            "SYS_USR_GROUPS": ["USR_ID", "USR_GRUPO", "D_E_L_E_T_"],
+        }
+        for name in candidates:
+            if name in columns.get(table, []):
+                return name
+        return None
+
+    def _sanitize(self, value):
+        return f"'{value}'"
+
+    def test_build_negation_group_section_generates_user_links(self):
+        lines = build_negation_group_section(self._resolve_col, self._sanitize, ["000001", "000002"])
+        text = "\n".join(lines)
+
+        self.assertIn("INSERT INTO SYS_USR_GROUPS", text)
+        self.assertIn("USR_GRUPO = '*'", text)
+        self.assertIn("'000001'", text)
+        self.assertIn("'000002'", text)
+        self.assertIn("IF NOT EXISTS", text)
+
+    def test_build_negation_group_section_skips_when_columns_missing(self):
+        lines = build_negation_group_section(lambda t, c: None, self._sanitize, ["000001"])
+        self.assertEqual(lines, [])
+
+    def test_per_user_sql_includes_negation_group_when_enabled(self):
+        with patch("src.config.LINK_NEGATION_GROUP", True):
+            generator = FakePrivilegeGenerator(build_report(), SCHEMA)
+            sql = generator.generate_sql("P_AUTO_TESTE")
+        self.assertIn("INSERT INTO SYS_USR_GROUPS", sql)
+        self.assertIn("'*'", sql)
+
+    def test_per_user_sql_omits_negation_group_when_disabled(self):
+        with patch("src.config.LINK_NEGATION_GROUP", False):
+            generator = FakePrivilegeGenerator(build_report(), SCHEMA)
+            sql = generator.generate_sql("P_AUTO_TESTE")
+        self.assertNotIn("INSERT INTO SYS_USR_GROUPS", sql)
+
+    def test_organizational_sql_includes_negation_group_when_enabled(self):
+        report = build_report()
+        report["routines_summary"][0]["has_explicit_privilege"] = False
+        reports = [report]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch("src.config.LINK_NEGATION_GROUP", True), \
+                 patch("src.organizational_privileges.OUTPUT_DIR", tmpdir):
+                generator = FakeOrganizationalPrivilegeGenerator(reports, SCHEMA, "TESTE", conn=None)
+                generator.tier1_routines = {"MATA010"}
+                generator._generate_sql()
+
+                sql = Path(tmpdir, "TESTE_organizacional.sql").read_text(encoding="utf-8")
+
+        self.assertIn("INSERT INTO SYS_USR_GROUPS", sql)
+        self.assertIn("'*'", sql)
 
 
 if __name__ == "__main__":

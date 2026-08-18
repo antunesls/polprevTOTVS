@@ -15,6 +15,10 @@ CLUSTER_SIMILARITY_THRESHOLD = 0.4
 MIN_CLUSTER_SIZE = 2
 LLM_MIN_ROUTINE_USERS = 2
 IGNORED_USER_GROUP_IDS = ["000000"]
+IGNORED_USER_IDS = ["000000"]
+IGNORED_USER_LOGINS = ["ADMINISTRADOR", "ADMIN"]
+TIER3_MAJORITY_DEPT_RATIO = 0.90
+LINK_NEGATION_GROUP = True
 
 EMPRESA_NAME = ""
 
@@ -75,6 +79,10 @@ def load_user_config():
         globals()["MIN_CLUSTER_SIZE"] = user_cfg.get("min_cluster_size", 2)
         globals()["LLM_MIN_ROUTINE_USERS"] = user_cfg.get("llm_min_routine_users", 2)
         globals()["IGNORED_USER_GROUP_IDS"] = user_cfg.get("ignored_user_group_ids", ["000000"])
+        globals()["IGNORED_USER_IDS"] = user_cfg.get("ignored_user_ids", ["000000"])
+        globals()["IGNORED_USER_LOGINS"] = user_cfg.get("ignored_user_logins", ["ADMINISTRADOR", "ADMIN"])
+        globals()["TIER3_MAJORITY_DEPT_RATIO"] = user_cfg.get("tier3_majority_dept_ratio", 0.90)
+        globals()["LINK_NEGATION_GROUP"] = user_cfg.get("link_negation_group", True)
         globals()["EMPRESA_NAME"] = user_cfg.get("empresa_name", "")
         globals()["LLM_API_KEY"] = user_cfg.get("llm_api_key", "")
         globals()["LLM_BASE_URL"] = user_cfg.get("llm_base_url", "https://openrouter.ai/api/v1")
@@ -94,6 +102,7 @@ def _sync_organizational_privileges_config():
         import src.organizational_privileges as org_priv
         org_priv.CLUSTER_SIMILARITY_THRESHOLD = CLUSTER_SIMILARITY_THRESHOLD
         org_priv.MIN_CLUSTER_SIZE = MIN_CLUSTER_SIZE
+        org_priv.TIER3_MAJORITY_DEPT_RATIO = TIER3_MAJORITY_DEPT_RATIO
     except Exception:
         pass
 
@@ -107,6 +116,10 @@ def save_user_config():
         "min_cluster_size": MIN_CLUSTER_SIZE,
         "llm_min_routine_users": LLM_MIN_ROUTINE_USERS,
         "ignored_user_group_ids": [str(g).strip() for g in IGNORED_USER_GROUP_IDS if str(g).strip()],
+        "ignored_user_ids": [str(u).strip() for u in IGNORED_USER_IDS if str(u).strip()],
+        "ignored_user_logins": [str(l).strip() for l in IGNORED_USER_LOGINS if str(l).strip()],
+        "tier3_majority_dept_ratio": TIER3_MAJORITY_DEPT_RATIO,
+        "link_negation_group": LINK_NEGATION_GROUP,
         "empresa_name": EMPRESA_NAME,
         "llm_api_key": LLM_API_KEY,
         "llm_base_url": LLM_BASE_URL,

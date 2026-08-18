@@ -1,5 +1,7 @@
 import json
 import os
+
+import src.config as cfg
 from src.config import OUTPUT_DIR
 
 
@@ -17,6 +19,39 @@ def extract_auto_rule_sequence(value):
 
 def format_auto_rule_id(sequence):
     return f"A{int(sequence):05d}"
+
+
+def build_negation_group_section(resolve_col, sanitize, user_ids):
+    usr_col = resolve_col("SYS_USR_GROUPS", ["USR_ID", "USG_USR_ID", "USG_USER_ID"])
+    grp_col = resolve_col("SYS_USR_GROUPS", ["USR_GRUPO", "USG_GRP_ID", "GRP_ID", "USG_GROUP_ID"])
+    del_col = resolve_col("SYS_USR_GROUPS", ["D_E_L_E_T_"])
+
+    lines = []
+    if not usr_col or not grp_col:
+        return lines
+
+    lines.append("-- ==============================================")
+    lines.append("-- GRUPO DE NEGACAO * (vinculo dos usuarios)")
+    lines.append("-- ==============================================")
+    lines.append("")
+
+    unique_ids = sorted({str(u).strip() for u in (user_ids or []) if u is not None and str(u).strip()})
+    for user_id in unique_ids:
+        where = f"{usr_col} = {sanitize(user_id)} AND {grp_col} = '*'"
+        if del_col:
+            where += f" AND {del_col} = ' '"
+        cols = [usr_col, grp_col]
+        vals = [sanitize(user_id), sanitize("*")]
+        if del_col:
+            cols.append(del_col)
+            vals.append(sanitize(" "))
+        lines.append(f"-- Usuario: {user_id}")
+        lines.append(f"IF NOT EXISTS (SELECT 1 FROM SYS_USR_GROUPS WHERE {where})")
+        lines.append(f"INSERT INTO SYS_USR_GROUPS ({', '.join(cols)})")
+        lines.append(f"VALUES ({', '.join(vals)});")
+        lines.append("")
+
+    return lines
 
 
 class PrivilegeGenerator:
@@ -171,6 +206,10 @@ class PrivilegeGenerator:
                     trn_rul, trn_func, trn_desc, trn_access, trn_checksum, trn_del,
                 )
                 lines.append("")
+
+        if cfg.LINK_NEGATION_GROUP:
+            user_ids = [self.report.get("user_id")]
+            lines.extend(build_negation_group_section(self._resolve_col, self._sanitize, user_ids))
 
         lines.append("COMMIT")
         lines.append("")

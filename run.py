@@ -744,8 +744,8 @@ def wizard_org_analysis():
 
 def _filter_ignored_group_users(reports):
     ignored_ids = {str(g).strip() for g in cfg.IGNORED_USER_GROUP_IDS if str(g).strip()}
-    if not ignored_ids:
-        return reports
+    ignored_user_ids = {str(u).strip() for u in cfg.IGNORED_USER_IDS if str(u).strip()}
+    ignored_logins = {str(l).strip().upper() for l in cfg.IGNORED_USER_LOGINS if str(l).strip()}
 
     filtered = []
     removed = []
@@ -753,11 +753,17 @@ def _filter_ignored_group_users(reports):
         groups = rep.get("groups", []) or []
         if any(str(g.get("group_id", "")).strip() in ignored_ids for g in groups):
             removed.append(rep.get("user", "?"))
-        else:
-            filtered.append(rep)
+            continue
+        if str(rep.get("user_id", "")).strip() in ignored_user_ids:
+            removed.append(rep.get("user", "?"))
+            continue
+        if str(rep.get("user", "")).strip().upper() in ignored_logins:
+            removed.append(rep.get("user", "?"))
+            continue
+        filtered.append(rep)
 
     if removed:
-        print(f"  {C['yellow']}[FILTRO]{C['reset']} {len(removed)} usuarios ignorados por grupo ({', '.join(sorted(ignored_ids))}): {', '.join(removed)}")
+        print(f"  {C['yellow']}[FILTRO]{C['reset']} {len(removed)} usuarios ignorados (admin/grupo): {', '.join(removed)}")
 
     return filtered
 
@@ -1026,7 +1032,7 @@ def _ask_org_scope(login):
         print(f"  {CY}  {D}Para quem gerar as regras?{R}")
         print()
         print(f"  {B}[U]{R} Apenas o usuario {G}{login}{R}")
-        print(f"  {D}Gera regra P_{login.upper()[:20]} e Admin Panel individual.{R}")
+        print(f"  {D}Gera regra P_US_{login.upper()[:15]} e Admin Panel individual.{R}")
         print()
         print(f"  {B}[D]{R} Departamento do usuario {G}{login}{R}")
         print(f"  {D}Gera regra departamental comum + excecoes individuais.{R}")
@@ -1336,7 +1342,7 @@ def wizard_ferramentas():
         def row(text):
             import re
             v = re.sub(r"\033\[[0-9;]*m", "", text)
-            pad = BOX - len(v)
+            pad = BOX - len(v) + 1
             return f"  {text}{' ' * pad}{L}║{R}"
         print(f"  {L}╔{'═' * BOX}╗{R}")
         print(row(f"{L}║{R}  {B}FERRAMENTAS{R}"))
@@ -1381,7 +1387,7 @@ def menu_camadas_org():
         def row(text):
             import re
             v = re.sub(r"\033\[[0-9;]*m", "", text)
-            pad = BOX - len(v)
+            pad = BOX - len(v) + 1
             return f"  {text}{' ' * pad}{L}║{R}"
         print(f"  {L}╔{'═' * BOX}╗{R}")
         print(row(f"{L}║{R}  {B}CAMADAS ORGANIZACIONAIS{R}"))
@@ -1417,10 +1423,11 @@ def menu():
         show_offline_banner()
     L = C["cyan"]; R = C["reset"]; B = C["bold"]; D = C["dim"]; W = C["white"]; RD = C["red"]; G = C["green"]
     BOX = 52
+
     def row(text):
         import re
         v = re.sub(r"\033\[[0-9;]*m", "", text)
-        pad = BOX - len(v)
+        pad = BOX - len(v) + 1
         return f"  {text}{' ' * pad}{L}║{R}"
 
     is_org = (cfg.PRIVILEGE_MODE == "organizational_layer")
@@ -1712,13 +1719,18 @@ def menu_parametrizacao():
         cls()
         print(BANNER)
         L = C["cyan"]; R = C["reset"]; B = C["bold"]; D = C["dim"]; W = C["white"]; G = C["green"]; Y = C["yellow"]; RD = C["red"]
-        BOX = 55
+        BOX = 62
 
         def row(text):
             import re
             v = re.sub(r"\033\[[0-9;]*m", "", text)
-            pad = BOX - len(v)
+            pad = BOX - len(v) + 1
             return f"  {text}{' ' * pad}{L}║{R}"
+
+        def show_help(desc, exemplo):
+            print(f"  {D}{desc}{R}")
+            print(f"  {D}Ex: {exemplo}{R}")
+            print()
 
         server_disp = DB_CONFIG["server"][:28]
         db_disp = DB_CONFIG["database"][:28]
@@ -1734,6 +1746,7 @@ def menu_parametrizacao():
         threshold_disp = str(cfg.CLUSTER_SIMILARITY_THRESHOLD)
         min_cluster_disp = str(cfg.MIN_CLUSTER_SIZE)
         ignored_groups_disp = ", ".join(str(g).strip() for g in cfg.IGNORED_USER_GROUP_IDS if str(g).strip()) or "(nenhum)"
+        majority_dept_disp = f"{int(round(cfg.TIER3_MAJORITY_DEPT_RATIO * 100))}%"
 
         from src.config import API_CONFIG
         api_enabled_disp = "SIM" if API_CONFIG.get("enabled") else "NAO"
@@ -1748,6 +1761,7 @@ def menu_parametrizacao():
         api_timeout_disp = str(API_CONFIG.get("timeout", 30))
         log_enabled_disp = "SIM" if cfg.FILE_LOGGING_ENABLED else "NAO"
         log_dir_disp = cfg.LOG_DIR[:28] if cfg.LOG_DIR else "(nao definido)"
+        negation_disp = "SIM" if cfg.LINK_NEGATION_GROUP else "NAO"
 
         print(f"  {L}╔{'═' * BOX}╗{R}")
         print(row(f"{L}║{R}  {B}PARAMETRIZACAO{R}"))
@@ -1768,8 +1782,10 @@ def menu_parametrizacao():
             print(row(f"{L}║{R}  {B}5{{E}}{R} │ {W}Threshold Jaccard {R} [{D}{threshold_disp}{R}]"))
             print(row(f"{L}║{R}  {B}5{{F}}{R} │ {W}Tam. conjunto ....{R} [{D}{min_cluster_disp}{R}]"))
             print(row(f"{L}║{R}  {B}5{{G}}{R} │ {W}Ignorar grupos ...{R} [{D}{ignored_groups_disp}{R}]"))
+            print(row(f"{L}║{R}  {B}5{{H}}{R} │ {W}% depto dominante{R} [{D}{majority_dept_disp}{R}]"))
         print(row(f"{L}║{R}  {D}{'─' * (BOX - 3)}{R}"))
         print(row(f"{L}║{R}  {B}6{R} │ {W}Modo de privilegio{R} [{G}{mode_disp}{R}]"))
+        print(row(f"{L}║{R}  {B}N{R} │ {W}Grupo negacao * ..{R} [{D}{negation_disp}{R}]"))
         print(row(f"{L}║{R}  {D}{'─' * (BOX - 3)}{R}"))
         print(row(f"{L}║{R}  {B}7{R} │ {W}Testar conexao{R}"))
         print(row(f"{L}║{R}  {D}{'─' * (BOX - 3)}{R}"))
@@ -1806,65 +1822,76 @@ def menu_parametrizacao():
             break
 
         elif sub == "1":
+            show_help("Endereco (host) do SQL Server onde esta a base Protheus.", "localhost ou 192.168.0.10\\SQLEXPRESS")
             val = input(f"  Servidor [{DB_CONFIG['server']}]: ").strip()
             if val:
                 DB_CONFIG["server"] = val
                 success(f"Servidor alterado para: {val}")
 
         elif sub == "2":
+            show_help("Nome do banco SQL Server (base Protheus).", "TOTVS_2510")
             val = input(f"  Banco de dados [{DB_CONFIG['database']}]: ").strip()
             if val:
                 DB_CONFIG["database"] = val
                 success(f"Banco alterado para: {val}")
 
         elif sub == "3":
+            show_help("Usuario de login no SQL Server.", "TOTVS12")
             val = input(f"  Usuario [{DB_CONFIG['username']}]: ").strip()
             if val:
                 DB_CONFIG["username"] = val
                 success(f"Usuario alterado para: {val}")
 
         elif sub == "4":
+            show_help("Senha do usuario do SQL Server.", "********")
             val = input(f"  Senha [****]: ").strip()
             if val:
                 DB_CONFIG["password"] = val
                 success("Senha alterada.")
 
         elif sub == "5":
+            show_help("Driver ODBC instalado para conectar ao SQL Server.", "ODBC Driver 17 for SQL Server")
             val = input(f"  Driver ODBC [{DB_CONFIG['driver']}]: ").strip()
             if val:
                 DB_CONFIG["driver"] = val
                 success(f"Driver alterado para: {val}")
 
         elif sub == "5N":
+            show_help("Nome usado no prefixo da regra geral P_<empresa> e nos arquivos gerados.", "CPQ")
             val = input(f"  Nome da empresa [{cfg.EMPRESA_NAME}]: ").strip()
             if val:
                 cfg.EMPRESA_NAME = val
                 success(f"Empresa alterada para: {val}")
 
         elif sub == "5A":
+            show_help("Chave da API de IA (OpenRouter) para gerar os conjuntos funcionais do Tier 3.", "sk-or-v1-...")
             val = input(f"  LLM API Key [{cfg.LLM_API_KEY[:8] + '...' if cfg.LLM_API_KEY else '(vazio)'}]: ").strip()
             if val:
                 cfg.LLM_API_KEY = val
                 success("LLM API Key alterada.")
 
         elif sub == "5B":
+            show_help("Modelo de linguagem usado na analise automatica dos conjuntos funcionais.", "deepseek/deepseek-v4-flash")
             val = input(f"  LLM Model [{cfg.LLM_MODEL}]: ").strip()
             if val:
                 cfg.LLM_MODEL = val
                 success(f"LLM Model alterado para: {val}")
 
         elif sub == "5C":
+            show_help("URL base do provedor da API de IA.", "https://openrouter.ai/api/v1")
             val = input(f"  LLM Base URL [{cfg.LLM_BASE_URL}]: ").strip()
             if val:
                 cfg.LLM_BASE_URL = val
                 success(f"LLM Base URL alterada para: {val}")
 
         elif sub == "5D":
+            show_help("Ignora departamentos com 1 unico usuario ao calcular as rotinas comuns do departamento (Tier 2).", "ON: depto CPD com 1 usuario nao gera regra P_CPD")
             cfg.IGNORE_SINGLE_USER_DEPARTMENTS = not cfg.IGNORE_SINGLE_USER_DEPARTMENTS
             min_users = cfg.department_min_users()
             success(f"Minimo por departamento alterado para: {min_users} usuario(s)")
 
         elif sub == "5E":
+            show_help("Similaridade minima (0 a 1) para agrupar usuarios de departamentos diferentes em um conjunto manual.", "0.4: agrupa quem tem 40%+ de rotinas em comum")
             val = input(f"  Threshold Jaccard [{cfg.CLUSTER_SIMILARITY_THRESHOLD}]: ").strip()
             if val:
                 try:
@@ -1880,6 +1907,7 @@ def menu_parametrizacao():
                     error("Valor invalido. Use numero decimal, ex: 0.4.")
 
         elif sub == "5F":
+            show_help("Numero minimo de usuarios para validar um conjunto.", "2: conjunto com menos de 2 usuarios e descartado")
             val = input(f"  Tamanho minimo do conjunto [{cfg.MIN_CLUSTER_SIZE}]: ").strip()
             if val:
                 try:
@@ -1895,6 +1923,7 @@ def menu_parametrizacao():
                     error("Valor invalido. Use numero inteiro, ex: 2.")
 
         elif sub == "5G":
+            show_help("IDs de grupos do Protheus cujos usuarios sao removidos da analise (ex.: administradores).", "000000: ignora usuarios do grupo admin")
             current = ", ".join(str(g).strip() for g in cfg.IGNORED_USER_GROUP_IDS if str(g).strip()) or "(nenhum)"
             val = input(f"  IDs de grupos a ignorar [{current}]: ").strip()
             if val == "-":
@@ -1905,13 +1934,37 @@ def menu_parametrizacao():
                 cfg.IGNORED_USER_GROUP_IDS = new_ids
                 success(f"Grupos ignorados alterados para: {', '.join(new_ids)}")
 
+        elif sub == "5H":
+            show_help("Percentual minimo de usuarios do mesmo departamento para mover um conjunto Tier 3 para o privilegio do departamento (Tier 2); a minoria recebe a rotina no Tier 4.", "90: 90%+ do mesmo depto vira regra P_<depto>")
+            current_pct = int(round(cfg.TIER3_MAJORITY_DEPT_RATIO * 100))
+            val = input(f"  Percentual de usuarios do depto dominante [{current_pct}%]: ").strip()
+            if val:
+                try:
+                    pct = float(val)
+                    if 1.0 <= pct <= 100.0:
+                        ratio = pct / 100.0
+                        cfg.TIER3_MAJORITY_DEPT_RATIO = ratio
+                        import src.organizational_privileges as org_priv
+                        org_priv.TIER3_MAJORITY_DEPT_RATIO = ratio
+                        success(f"Percentual do depto dominante alterado para: {pct}%")
+                    else:
+                        error("Valor deve estar entre 1 e 100.")
+                except ValueError:
+                    error("Valor invalido. Use um percentual, ex: 90.")
+
         elif sub == "6":
+            show_help("Alterna entre POR USUARIO (uma regra por usuario) e POR CAMADA ORGANIZACIONAL (Tiers 1-4).", "POR CAMADA ORGANIZACIONAL")
             if cfg.PRIVILEGE_MODE == "per_user":
                 cfg.PRIVILEGE_MODE = "organizational_layer"
             else:
                 cfg.PRIVILEGE_MODE = "per_user"
             mode_label = "POR USUARIO" if cfg.PRIVILEGE_MODE == "per_user" else "POR CAMADA ORGANIZACIONAL"
             success(f"Modo alterado para: {mode_label}")
+
+        elif sub.upper() == "N":
+            show_help("Vincula os usuarios mantidos ao grupo de negacao '*' (nega acesso por padrao).", "SIM: rotinas sem regra explicita ficam NAO_PERMITIDO")
+            cfg.LINK_NEGATION_GROUP = not cfg.LINK_NEGATION_GROUP
+            success(f"Grupo de negacao alterado para: {'SIM' if cfg.LINK_NEGATION_GROUP else 'NAO'}")
 
         elif sub == "7":
             spin("Testando conexao...", 0.6)
@@ -1931,6 +1984,7 @@ def menu_parametrizacao():
             success(f"Configuracoes salvas em config_user.json")
 
         elif sub.upper() == "A":
+            show_help("URL base da API do Protheus.", "https://localhost:1234/app-root")
             from src.config import API_CONFIG
             val = input(f"  Base URL [{API_CONFIG['base_url']}]: ").strip()
             if val:
@@ -1938,6 +1992,7 @@ def menu_parametrizacao():
                 success(f"Base URL alterada para: {val}")
 
         elif sub.upper() == "B":
+            show_help("Usuario de autenticacao na API do Protheus.", "admin")
             from src.config import API_CONFIG
             val = input(f"  Usuario API [{API_CONFIG.get('api_username', '')}]: ").strip()
             if val:
@@ -1945,6 +2000,7 @@ def menu_parametrizacao():
                 success(f"Usuario API alterado para: {val}")
 
         elif sub.upper() == "C":
+            show_help("Senha do usuario da API do Protheus.", "********")
             from src.config import API_CONFIG
             val = input(f"  Senha API [****]: ").strip()
             if val:
@@ -1952,6 +2008,7 @@ def menu_parametrizacao():
                 success("Senha API atualizada.")
 
         elif sub.upper() == "E":
+            show_help("Identificador do tenant/empresa na API do Protheus.", "99,01")
             from src.config import API_CONFIG
             val = input(f"  Tenant ID [{API_CONFIG.get('tenant_id', '')}]: ").strip()
             if val:
@@ -1959,6 +2016,7 @@ def menu_parametrizacao():
                 success(f"Tenant ID alterado para: {val}")
 
         elif sub.upper() == "G":
+            show_help("Bearer Token para autenticacao na API (alternativa a usuario/senha).", "eyJhbGciOi...")
             from src.config import API_CONFIG
             val = input(f"  Bearer Token [{'****' if API_CONFIG.get('bearer_token') else '(vazio)'}]: ").strip()
             if val:
@@ -1966,6 +2024,7 @@ def menu_parametrizacao():
                 success("Bearer Token atualizado.")
 
         elif sub.upper() == "H":
+            show_help("Base (database) do ERP usada pela API do Protheus.", "99")
             from src.config import API_CONFIG
             val = input(f"  ERP Database [{API_CONFIG.get('erp_database', '')}]: ").strip()
             if val:
@@ -1973,6 +2032,7 @@ def menu_parametrizacao():
                 success(f"ERP Database alterado para: {val}")
 
         elif sub.upper() == "I":
+            show_help("Modulo do ERP consultado pela API do Protheus.", "CFG")
             from src.config import API_CONFIG
             val = input(f"  ERP Modulo [{API_CONFIG.get('erp_module', '')}]: ").strip()
             if val:
@@ -1980,11 +2040,13 @@ def menu_parametrizacao():
                 success(f"ERP Modulo alterado para: {API_CONFIG['erp_module']}")
 
         elif sub.upper() == "J":
+            show_help("Valida o certificado SSL nas chamadas a API do Protheus.", "SIM / NAO")
             from src.config import API_CONFIG
             API_CONFIG["verify_ssl"] = not bool(API_CONFIG.get("verify_ssl"))
             success(f"Verify SSL alterado para: {'SIM' if API_CONFIG['verify_ssl'] else 'NAO'}")
 
         elif sub.upper() == "K":
+            show_help("Tempo maximo (segundos) de espera por resposta da API.", "30")
             from src.config import API_CONFIG
             val = input(f"  Timeout API em segundos [{API_CONFIG.get('timeout', 30)}]: ").strip()
             if val:
@@ -1999,15 +2061,18 @@ def menu_parametrizacao():
                     error("Valor invalido. Use numero inteiro, ex: 30.")
 
         elif sub.upper() == "L":
+            show_help("Habilita/desabilita a integracao com a API do Protheus.", "SIM / NAO")
             from src.config import API_CONFIG
             API_CONFIG["enabled"] = not bool(API_CONFIG.get("enabled"))
             success(f"API alterada para: {'ativa' if API_CONFIG['enabled'] else 'inativa'}")
 
         elif sub.upper() == "M":
+            show_help("Grava os logs em arquivo alem de exibir no console.", "SIM / NAO")
             cfg.FILE_LOGGING_ENABLED = not cfg.FILE_LOGGING_ENABLED
             success(f"Log em arquivo alterado para: {'SIM' if cfg.FILE_LOGGING_ENABLED else 'NAO'}")
 
         elif sub.upper() == "O":
+            show_help("Pasta onde os arquivos de log sao gravados.", "output/logs")
             val = input(f"  Diretorio de logs [{cfg.LOG_DIR}]: ").strip()
             if val:
                 cfg.LOG_DIR = val
@@ -3298,7 +3363,7 @@ def menu_validacao_api():
         def row(text):
             import re
             v = re.sub(r"\033\[[0-9;]*m", "", text)
-            pad = BOX - len(v)
+            pad = BOX - len(v) + 1
             return f"  {text}{' ' * pad}{L}║{R}"
 
         from src.config import API_CONFIG

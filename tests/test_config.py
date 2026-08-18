@@ -118,6 +118,8 @@ class ConfigTest(unittest.TestCase):
             "Threshold Jaccard",
             "Tam. conjunto",
             "Ignorar grupos",
+            "depto dominante",
+            "Grupo negacao",
             "API ativa",
             "Bearer Token",
             "ERP Database",
@@ -130,6 +132,19 @@ class ConfigTest(unittest.TestCase):
             self.assertIn(expected, text)
 
         config.PRIVILEGE_MODE = original_mode
+
+    def test_edit_option_shows_description_and_example(self):
+        output = StringIO()
+
+        with patch("run.cfg.PRIVILEGE_MODE", "organizational_layer"), \
+             patch("run.input", side_effect=["5H", "", "", "0"]), \
+             patch("run.cls"), \
+             redirect_stdout(output):
+            run.menu_parametrizacao()
+
+        text = output.getvalue()
+        self.assertIn("mover um conjunto Tier 3", text)
+        self.assertIn("Ex:", text)
 
     def test_save_and_load_ignored_user_group_ids(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -166,6 +181,79 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(saved["ignored_user_group_ids"], ["000000", "000999"])
 
             config.IGNORED_USER_GROUP_IDS = original_ids
+
+    def test_save_and_load_ignored_user_ids_and_logins(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config_user.json"
+            original_ids = list(config.IGNORED_USER_IDS)
+            original_logins = list(config.IGNORED_USER_LOGINS)
+
+            with patch("src.config.CONFIG_USER_PATH", str(config_path)):
+                config.IGNORED_USER_IDS = ["000000", "000999"]
+                config.IGNORED_USER_LOGINS = ["Administrador", "root"]
+                config.save_user_config()
+
+                saved = json.loads(config_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["ignored_user_ids"], ["000000", "000999"])
+                self.assertEqual(saved["ignored_user_logins"], ["Administrador", "root"])
+
+                config.IGNORED_USER_IDS = ["000000"]
+                config.IGNORED_USER_LOGINS = ["ADMINISTRADOR", "ADMIN"]
+                config.load_user_config()
+
+                self.assertEqual(config.IGNORED_USER_IDS, ["000000", "000999"])
+                self.assertEqual(config.IGNORED_USER_LOGINS, ["Administrador", "root"])
+
+            config.IGNORED_USER_IDS = original_ids
+            config.IGNORED_USER_LOGINS = original_logins
+
+    def test_save_and_load_tier3_majority_dept_ratio(self):
+        import src.organizational_privileges as org_priv
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config_user.json"
+            original_ratio = config.TIER3_MAJORITY_DEPT_RATIO
+            original_org_ratio = org_priv.TIER3_MAJORITY_DEPT_RATIO
+
+            with patch("src.config.CONFIG_USER_PATH", str(config_path)):
+                config.TIER3_MAJORITY_DEPT_RATIO = 0.60
+                config.save_user_config()
+
+                saved = json.loads(config_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["tier3_majority_dept_ratio"], 0.60)
+
+                config.TIER3_MAJORITY_DEPT_RATIO = 0.90
+                config.load_user_config()
+
+                self.assertEqual(config.TIER3_MAJORITY_DEPT_RATIO, 0.60)
+
+            config.TIER3_MAJORITY_DEPT_RATIO = original_ratio
+            org_priv.TIER3_MAJORITY_DEPT_RATIO = original_org_ratio
+
+    def test_tier3_majority_dept_ratio_default_is_ninety_percent(self):
+        self.assertEqual(config.TIER3_MAJORITY_DEPT_RATIO, 0.90)
+
+    def test_save_and_load_link_negation_group(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config_user.json"
+            original = config.LINK_NEGATION_GROUP
+
+            with patch("src.config.CONFIG_USER_PATH", str(config_path)):
+                config.LINK_NEGATION_GROUP = False
+                config.save_user_config()
+
+                saved = json.loads(config_path.read_text(encoding="utf-8"))
+                self.assertFalse(saved["link_negation_group"])
+
+                config.LINK_NEGATION_GROUP = True
+                config.load_user_config()
+
+                self.assertFalse(config.LINK_NEGATION_GROUP)
+
+            config.LINK_NEGATION_GROUP = original
+
+    def test_link_negation_group_default_is_true(self):
+        self.assertTrue(config.LINK_NEGATION_GROUP)
 
 
 if __name__ == "__main__":

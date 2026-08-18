@@ -135,7 +135,7 @@ def build_consolidated_inventory(
         if not login or login not in tier4_routines:
             continue
         routines_set = tier4_routines[login]
-        rule_name = f"P_{login.upper()}"[:20]
+        rule_name = f"P_US_{login.upper()}"[:20]
         routines_out = []
         for rt_code in sorted(routines_set):
             features = {}

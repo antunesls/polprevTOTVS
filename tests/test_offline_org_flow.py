@@ -253,7 +253,7 @@ class ScopedAdminFlowTest(unittest.TestCase):
             rules = inventory.get("rules", [])
             self.assertGreaterEqual(len(rules), 1)
             rule_names = [r["rule_name"] for r in rules]
-            self.assertIn("P_JOAO", rule_names)
+            self.assertIn("P_US_JOAO", rule_names)
 
     def test_scoped_admin_department_generates_tier2_and_tier4(self):
         reports = self._build_reports()
@@ -433,69 +433,92 @@ class ScopedAdminFlowTest(unittest.TestCase):
 
 
 class IgnoredGroupFilterTest(unittest.TestCase):
-    def _make_report(self, user, groups):
-        return {"user": user, "groups": groups, "routines_summary": [{"routine": "MATA010"}]}
+    def _make_report(self, user, groups, user_id=None):
+        rep = {"user": user, "groups": groups, "routines_summary": [{"routine": "MATA010"}]}
+        if user_id is not None:
+            rep["user_id"] = user_id
+        return rep
+
+    def _filter(self, reports, group_ids=None, user_ids=None, logins=None):
+        with patch("run.cfg.IGNORED_USER_GROUP_IDS", group_ids if group_ids is not None else []), \
+             patch("run.cfg.IGNORED_USER_IDS", user_ids if user_ids is not None else []), \
+             patch("run.cfg.IGNORED_USER_LOGINS", logins if logins is not None else []):
+            return run._filter_ignored_group_users(reports)
 
     def test_removes_user_with_ignored_group_id(self):
-        with patch("run.cfg.IGNORED_USER_GROUP_IDS", ["000000"]):
-            reports = [
-                self._make_report("admin", [{"group_id": "000000", "group_name": "Administradores"}]),
-                self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
-            ]
-            result = run._filter_ignored_group_users(reports)
-            self.assertEqual(len(result), 1)
-            self.assertEqual(result[0]["user"], "joao")
+        reports = [
+            self._make_report("admin", [{"group_id": "000000", "group_name": "Administradores"}]),
+            self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
+        ]
+        result = self._filter(reports, group_ids=["000000"])
+        self.assertEqual([r["user"] for r in result], ["joao"])
 
     def test_removes_user_when_any_group_matches_ignored_list(self):
-        with patch("run.cfg.IGNORED_USER_GROUP_IDS", ["000000", "000999"]):
-            reports = [
-                self._make_report("maria", [
-                    {"group_id": "000123", "group_name": "Financeiro"},
-                    {"group_id": "000999", "group_name": "Externo"},
-                ]),
-                self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
-            ]
-            result = run._filter_ignored_group_users(reports)
-            self.assertEqual(len(result), 1)
-            self.assertEqual(result[0]["user"], "joao")
+        reports = [
+            self._make_report("maria", [
+                {"group_id": "000123", "group_name": "Financeiro"},
+                {"group_id": "000999", "group_name": "Externo"},
+            ]),
+            self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
+        ]
+        result = self._filter(reports, group_ids=["000000", "000999"])
+        self.assertEqual([r["user"] for r in result], ["joao"])
 
     def test_filter_is_case_and_whitespace_insensitive(self):
-        with patch("run.cfg.IGNORED_USER_GROUP_IDS", ["  000000  "]):
-            reports = [
-                self._make_report("admin", [{"group_id": " 000000 ", "group_name": "Admin"}]),
-                self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
-            ]
-            result = run._filter_ignored_group_users(reports)
-            self.assertEqual(len(result), 1)
-            self.assertEqual(result[0]["user"], "joao")
+        reports = [
+            self._make_report("admin", [{"group_id": " 000000 ", "group_name": "Admin"}]),
+            self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
+        ]
+        result = self._filter(reports, group_ids=["  000000  "])
+        self.assertEqual([r["user"] for r in result], ["joao"])
 
     def test_does_not_filter_by_group_name(self):
-        with patch("run.cfg.IGNORED_USER_GROUP_IDS", ["000000"]):
-            reports = [
-                self._make_report("admin", [{"group_id": "000123", "group_name": "000000"}]),
-                self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
-            ]
-            result = run._filter_ignored_group_users(reports)
-            self.assertEqual(len(result), 2)
+        reports = [
+            self._make_report("admin", [{"group_id": "000123", "group_name": "000000"}]),
+            self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
+        ]
+        result = self._filter(reports, group_ids=["000000"])
+        self.assertEqual(len(result), 2)
 
     def test_empty_ignored_list_keeps_all_users(self):
-        with patch("run.cfg.IGNORED_USER_GROUP_IDS", []):
-            reports = [
-                self._make_report("admin", [{"group_id": "000000", "group_name": "Administradores"}]),
-                self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
-            ]
-            result = run._filter_ignored_group_users(reports)
-            self.assertEqual(len(result), 2)
+        reports = [
+            self._make_report("admin", [{"group_id": "000000", "group_name": "Administradores"}]),
+            self._make_report("joao", [{"group_id": "000123", "group_name": "Financeiro"}]),
+        ]
+        result = self._filter(reports)
+        self.assertEqual(len(result), 2)
 
     def test_user_with_no_groups_is_kept(self):
-        with patch("run.cfg.IGNORED_USER_GROUP_IDS", ["000000"]):
-            reports = [
-                self._make_report("admin", [{"group_id": "000000", "group_name": "Administradores"}]),
-                self._make_report("semgrupo", []),
-            ]
-            result = run._filter_ignored_group_users(reports)
-            self.assertEqual(len(result), 1)
-            self.assertEqual(result[0]["user"], "semgrupo")
+        reports = [
+            self._make_report("admin", [{"group_id": "000000", "group_name": "Administradores"}]),
+            self._make_report("semgrupo", []),
+        ]
+        result = self._filter(reports, group_ids=["000000"])
+        self.assertEqual([r["user"] for r in result], ["semgrupo"])
+
+    def test_removes_user_with_ignored_user_id(self):
+        reports = [
+            self._make_report("Administrador", [], user_id="000000"),
+            self._make_report("joao", [], user_id="000123"),
+        ]
+        result = self._filter(reports, user_ids=["000000"])
+        self.assertEqual([r["user"] for r in result], ["joao"])
+
+    def test_removes_user_with_ignored_login(self):
+        reports = [
+            self._make_report("Administrador", []),
+            self._make_report("joao", []),
+        ]
+        result = self._filter(reports, logins=["ADMINISTRADOR", "ADMIN"])
+        self.assertEqual([r["user"] for r in result], ["joao"])
+
+    def test_login_filter_is_case_insensitive(self):
+        reports = [
+            self._make_report("admin", []),
+            self._make_report("joao", []),
+        ]
+        result = self._filter(reports, logins=["ADMIN"])
+        self.assertEqual([r["user"] for r in result], ["joao"])
 
 
 if __name__ == "__main__":

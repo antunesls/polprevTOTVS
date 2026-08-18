@@ -8,7 +8,7 @@ import src.config as cfg
 from src.config import OUTPUT_DIR
 from src.discovery import column_exists
 from src.database import fetch_all, fetch_dicts
-from src.privilege_generator import extract_auto_rule_sequence, format_auto_rule_id, save_report_json
+from src.privilege_generator import build_negation_group_section, extract_auto_rule_sequence, format_auto_rule_id, save_report_json
 from src.tier3 import apply_department_canonicalization, build_department_common_routines, load_existing_rules, match_profile_to_existing_rules, normalize_tier3_sets, routine_code, routine_permissions
 
 C = {
@@ -23,6 +23,8 @@ if os.name == "nt":
 
 CLUSTER_SIMILARITY_THRESHOLD = cfg.CLUSTER_SIMILARITY_THRESHOLD
 MIN_CLUSTER_SIZE = cfg.MIN_CLUSTER_SIZE
+TIER3_MIN_ROUTINE_USERS = 6
+TIER3_MAJORITY_DEPT_RATIO = cfg.TIER3_MAJORITY_DEPT_RATIO
 MANUAL_NAME_STOPWORDS = {
     "DE", "DA", "DO", "DAS", "DOS", "E", "EM", "PARA", "COM", "SEM", "POR",
     "ROTINA", "ROTINAS", "CADASTRO", "CONSULTA", "PROCESSO", "PROCESSOS", "RELATORIO", "RELATORIOS",
@@ -172,12 +174,20 @@ class OrganizationalPrivilegeGenerator:
 
         print(f"\n  {CY}{B}[TIER 3]{R} Conjuntos funcionais de rotinas")
         self._compute_tier3_interactive(llm_clusters=llm_clusters)
+        self._enforce_tier3_min_routine_users()
+        self._promote_majority_department_tier3_to_tier2()
+        self._consolidate_identical_member_tier3()
 
         print(f"\n  {CY}{B}[TIER 4]{R} Privilegios exclusivos por usuario")
         self._compute_tier4()
 
         print(f"\n  {CY}{B}[PROMOCAO RESIDUAIS]{R} Rotinas compartilhadas -> TIER3")
         self._promote_shared_residual_clusters()
+
+        print(f"\n  {CY}{B}[REAPLICAR DEPTO]{R} Promover conjuntos de um unico depto -> TIER2")
+        self._promote_majority_department_tier3_to_tier2()
+        self._consolidate_identical_member_tier3()
+        self._compute_tier4()
 
         print(f"\n  {CY}{B}[GERANDO SQL]{R}")
         self._generate_sql()
@@ -497,6 +507,149 @@ class OrganizationalPrivilegeGenerator:
             }
             print(f"  {G}Criado: {name_input}{R}\n")
 
+    def _enforce_tier3_min_routine_users(self):
+        G = C["green"]; Y = C["yellow"]; R = C["reset"]; D = C["dim"]
+
+        counts = Counter()
+        for rep in self.reports:
+            for code in self._user_routine_set(rep):
+                counts[code] += 1
+
+        dropped_routines = set()
+        removed_sets = []
+        filtered = {}
+        for name, info in self.tier3_routines.items():
+            kept = [
+                r for r in info.get("routines", [])
+                if counts.get(routine_code(r), 0) >= TIER3_MIN_ROUTINE_USERS
+            ]
+            dropped_routines.update(routine_code(r) for r in info.get("routines", []) if r not in kept)
+            if not kept:
+                removed_sets.append(name)
+                continue
+            entry = dict(info)
+            entry["routines"] = kept
+            filtered[name] = entry
+
+        self.tier3_routines = filtered
+
+        if removed_sets:
+            print(f"  {Y}Conjuntos tier3 esvaziados (rotinas com <= 5 usuarios): {', '.join(removed_sets)}{R}")
+        if dropped_routines:
+            print(f"  {D}{len(dropped_routines)} rotina(s) rebaixada(s) ao tier4 (<= 5 usuarios).{R}")
+
+    def _promote_majority_department_tier3_to_tier2(self):
+        G = C["green"]; Y = C["yellow"]; R = C["reset"]; D = C["dim"]
+
+        login_dept = {
+            rep["user"]: (rep.get("user_depto", "").strip() or "SEM_DEPARTAMENTO")
+            for rep in self.reports
+            if rep.get("user")
+        }
+
+        remaining = {}
+        promoted = []
+        for name, info in self.tier3_routines.items():
+            members = [m for m in info.get("members", []) if m in login_dept]
+            if not members:
+                remaining[name] = info
+                continue
+
+            dept_counts = Counter(login_dept[m] for m in members)
+            top_dept, top_count = dept_counts.most_common(1)[0]
+            if top_dept == "SEM_DEPARTAMENTO":
+                remaining[name] = info
+                continue
+
+            ratio = top_count / len(members)
+            if ratio >= TIER3_MAJORITY_DEPT_RATIO:
+                codes = {routine_code(r) for r in info.get("routines", [])}
+                codes.discard("")
+                self.tier2_routines.setdefault(top_dept, set()).update(codes)
+                promoted.append((name, top_dept, top_count, len(members), len(codes)))
+            else:
+                remaining[name] = info
+
+        self.tier3_routines = remaining
+
+        for name, dept, top_count, total, n_codes in promoted:
+            print(f"  {G}Promovido ao depto {dept}: {name} ({top_count}/{total} usuarios, {n_codes} rotinas){R}")
+
+    def _consolidate_identical_member_tier3(self):
+        G = C["green"]; R = C["reset"]
+
+        login_dept = {
+            rep["user"]: (rep.get("user_depto", "").strip() or "SEM_DEPARTAMENTO")
+            for rep in self.reports
+            if rep.get("user")
+        }
+
+        groups = {}
+        for name, info in self.tier3_routines.items():
+            key = tuple(sorted(str(m) for m in info.get("members", [])))
+            groups.setdefault(key, []).append((name, info))
+
+        result = {}
+        used_names = set(self.tier3_routines.keys())
+        generic_counter = 0
+
+        for key, entries in groups.items():
+            if not key or len(entries) == 1:
+                name, info = entries[0]
+                result[name] = info
+                continue
+
+            merged_routines = {}
+            for _, info in entries:
+                for r in info.get("routines", []):
+                    code = routine_code(r)
+                    if not code:
+                        continue
+                    if code not in merged_routines:
+                        merged_routines[code] = r
+                        continue
+                    existing = merged_routines[code]
+                    if not isinstance(existing, dict):
+                        continue
+                    if not isinstance(r, dict):
+                        merged_routines[code] = r
+                    else:
+                        perms = set(existing.get("permissions", []) or [])
+                        perms.update(r.get("permissions", []) or [])
+                        merged_routines[code] = {"code": code, "permissions": sorted(perms)}
+
+            members = sorted(entries[0][1].get("members", []))
+
+            dept_counts = Counter(login_dept.get(m, "") for m in members)
+            dept_counts.pop("", None)
+            dominant_dept = dept_counts.most_common(1)[0][0] if dept_counts else ""
+            if dominant_dept and dominant_dept != "SEM_DEPARTAMENTO":
+                base = f"P_CJ_{dominant_dept.upper().replace(' ', '_')}"[:20]
+            else:
+                generic_counter += 1
+                base = f"P_CJ_GRUPO_{generic_counter:02d}"[:20]
+
+            final_name = base
+            counter = 1
+            while final_name in used_names:
+                final_name = f"{base[:17]}_{counter:02d}"[:20]
+                counter += 1
+
+            merged_info = {
+                "routines": list(merged_routines.values()),
+                "members": members,
+            }
+            if entries[0][1].get("reuses_existing_rule"):
+                merged_info["reuses_existing_rule"] = entries[0][1]["reuses_existing_rule"]
+
+            result[final_name] = merged_info
+            used_names.add(final_name)
+
+            merged_names = ", ".join(name for name, _ in entries)
+            print(f"  {G}Consolidado ({len(entries)} conjuntos -> {final_name}): {merged_names}{R}")
+
+        self.tier3_routines = result
+
     def _compute_tier4(self):
         G = C["green"]; Y = C["yellow"]; R = C["reset"]; D = C["dim"]; B = C["bold"]
 
@@ -529,7 +682,7 @@ class OrganizationalPrivilegeGenerator:
             for user, routines in sorted(self.tier4_routines.items()):
                 print(f"  {D}{user}: {len(routines)} rotinas exclusivas{R}")
 
-    def _promote_shared_residual_clusters(self, min_users=2, min_routines=2, user_overlap_threshold=0.70):
+    def _promote_shared_residual_clusters(self, min_users=TIER3_MIN_ROUTINE_USERS, min_routines=2, user_overlap_threshold=0.70):
         G = C["green"]; Y = C["yellow"]; R = C["reset"]; D = C["dim"]; B = C["bold"]; CY = C["cyan"]
 
         if not self.tier4_routines:
@@ -863,8 +1016,7 @@ class OrganizationalPrivilegeGenerator:
         if self.tier4_routines:
             for user in sorted(self.tier4_routines.keys()):
                 routines = self.tier4_routines[user]
-                safe_user = user.upper()[:20]
-                rule_name = f"P_{safe_user}"
+                rule_name = f"P_US_{user.upper()}"[:20]
                 lines.append(f"-- Usuario: {user} ({len(routines)} rotinas exclusivas)")
                 self._append_rule(lines, rule_name,
                     f"Privilegio exclusivo - {user}",
@@ -896,6 +1048,9 @@ class OrganizationalPrivilegeGenerator:
         else:
             lines.append("-- Colunas de vinculacao nao encontradas em SYS_RULES_USR_RULES")
             lines.append("")
+
+        if cfg.LINK_NEGATION_GROUP:
+            lines.extend(build_negation_group_section(self._resolve_col, self._sanitize, list(login_to_user_id.values())))
 
         lines.append("COMMIT")
         lines.append("")
