@@ -73,6 +73,49 @@ class ReportPrivilegeGeneratorTest(unittest.TestCase):
         self.assertEqual(["CTBA010", "CTBR010"], sorted(catalog["CTB"]["routines"].keys()))
         self.assertEqual(["MATR400"], sorted(catalog["MAT"]["routines"].keys()))
 
+    def test_build_catalog_groups_reports_by_menu_module_not_function_prefix(self):
+        report = {
+            "user": "usr001",
+            "user_id": "000001",
+            "menus": [
+                {
+                    "menu_name": "COMPRAS_COMPRAS",
+                    "module": "SIGACOM",
+                    "items": [
+                        {"item_id": "1", "father_id": None, "function_code": "", "description": "Relatorios", "tp_menu": "1"},
+                        {"item_id": "2", "father_id": "1", "function_code": "MATR080", "description": "Relacao das NFs", "tp_menu": "2"},
+                    ],
+                }
+            ],
+        }
+        generator = FakeReportPrivilegeGenerator([report], SCHEMA)
+
+        catalog = generator.build_catalog()
+
+        self.assertEqual(["COM"], sorted(catalog.keys()))
+        self.assertEqual(["MATR080"], sorted(catalog["COM"]["routines"].keys()))
+
+    def test_generate_sql_uses_short_module_code_for_rule_name(self):
+        report = {
+            "user": "usr001",
+            "user_id": "000001",
+            "menus": [
+                {
+                    "menu_name": "COMPRAS_COMPRAS",
+                    "module": "SIGACOM",
+                    "items": [
+                        {"item_id": "1", "father_id": None, "function_code": "MATR080", "description": "Relacao das NFs", "tp_menu": "2"},
+                    ],
+                }
+            ],
+        }
+        generator = FakeReportPrivilegeGenerator([report], SCHEMA)
+
+        sql = generator.generate_sql()
+
+        self.assertIn("'REL_COM'", sql)
+        self.assertNotIn("'REL_MAT'", sql)
+
     def test_generate_sql_creates_transact_only_rules_and_user_links(self):
         generator = FakeReportPrivilegeGenerator([build_report()], SCHEMA)
 
@@ -88,6 +131,19 @@ class ReportPrivilegeGeneratorTest(unittest.TestCase):
         self.assertIn("INSERT INTO SYS_RULES_USR_RULES", sql)
         self.assertIn("VALUES ('000001', 'A00001');", sql)
         self.assertNotIn("SYS_RULES_FEATURES", sql)
+
+    def test_generate_sql_reuses_existing_rule_and_generates_delta_guards(self):
+        generator = FakeReportPrivilegeGenerator([build_report()], SCHEMA)
+
+        sql = generator.generate_sql(existing_rule_ids={"REL_CTB": "A00005"})
+
+        ctb_section = sql.split("-- Modulo FIN", 1)[0]
+        self.assertIn("-- Modulo CTB | Regra REL_CTB | Atualizar A00005", ctb_section)
+        self.assertNotIn("VALUES ('A00005', 'REL_CTB'", ctb_section)
+        self.assertIn("IF NOT EXISTS (SELECT 1 FROM SYS_RULES_TRANSACT WHERE RL__ID = 'A00005' AND RL__ROTINA = 'CTBR010' AND D_E_L_E_T_ = ' ')", ctb_section)
+        self.assertIn("IF NOT EXISTS (SELECT 1 FROM SYS_RULES_USR_RULES WHERE USER_ID = '000001' AND USR_RL_ID = 'A00005')", ctb_section)
+        self.assertIn("VALUES ('000001', 'A00005');", ctb_section)
+        self.assertIn("VALUES ('A00001', 'REL_FIN'", sql)
 
 
 if __name__ == "__main__":

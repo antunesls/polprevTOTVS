@@ -11,7 +11,16 @@ class DepartmentValidationReportTest(unittest.TestCase):
                 "user_name": "Joao da Silva",
                 "user_depto": "COMERCIAL",
                 "groups": [{"group_name": "VENDEDORES"}],
-                "access_codes": [{"code": "112", "enabled": True, "description": "Gerar rel. no servidor"}],
+                "access_codes": [
+                    {
+                        "code": "112",
+                        "enabled": True,
+                        "name": "Gerar rel. no servidor",
+                        "description": "Permite gerar relatorios no AppServer.",
+                        "functions": ["Acesso generico para relatorios"],
+                    },
+                    {"code": "121", "enabled": True, "description": "Usa impressora no server"},
+                ],
                 "routines_summary": [
                     {
                         "routine": "MATA410",
@@ -188,7 +197,27 @@ class DepartmentValidationReportTest(unittest.TestCase):
             html = Path(tmpdir, "COMERCIAL.html").read_text(encoding="utf-8")
 
         self.assertIn("VENDEDORES", html)
-        self.assertIn("112 - Gerar rel. no servidor", html)
+        self.assertIn("Codigos de acesso (SYS_USR_ACCESS)", html)
+        self.assertIn("Acesso generico para relatorios", html)
+        self.assertIn('<span class="access-code">112</span>', html)
+        self.assertIn("Gerar rel. no servidor", html)
+        self.assertIn('title="Permite gerar relatorios no AppServer."', html)
+        self.assertIn("Outros", html)
+        self.assertIn("Usa impressora no server", html)
+
+    def test_renders_global_routine_search_support(self):
+        from src.department_validation_report import generate_department_validation_reports
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            generate_department_validation_reports(self._build_reports(), tmpdir, "TESTE")
+            html = Path(tmpdir, "COMERCIAL.html").read_text(encoding="utf-8")
+
+        self.assertIn('id="routineSearch"', html)
+        self.assertIn('placeholder="Buscar rotina ou descricao..."', html)
+        self.assertIn('data-routine="MATA410"', html)
+        self.assertIn('data-description="Pedido de Venda"', html)
+        self.assertIn("normalizeSearch", html)
+        self.assertIn("Nenhuma rotina encontrada para a busca", html)
 
     def test_renders_organizational_context_when_available(self):
         from src.department_validation_report import generate_department_validation_reports

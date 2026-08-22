@@ -337,6 +337,7 @@ def wizard_mapeamento(current_login="usr001"):
     login = current_login
     batch = False
     gen_priv = False
+    gen_report_priv = False
     rule_name = ""
     gen_dash = False
     gen_menu = False
@@ -348,7 +349,7 @@ def wizard_mapeamento(current_login="usr001"):
     # ETAPA 1 — Usuario
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(1, 8, "Qual usuario deseja mapear?")
+        wizard_step(1, 9, "Qual usuario deseja mapear?")
         info("Digite o login do usuario ou ENTER para mapear TODOS os usuarios.")
         print()
         val = input(f"  {B}Usuario{R} [{D}{login} | ENTER = TODOS | X = cancelar{R}]: ").strip()
@@ -365,7 +366,7 @@ def wizard_mapeamento(current_login="usr001"):
     # ETAPA 2 — Gerar privilegios?
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(2, 8, "Gerar script de privilegios (SQL)?")
+        wizard_step(2, 9, "Gerar script de privilegios (SQL)?")
         if is_org_mode:
             info("No modo organizacional, gera um SQL consolidado por camadas.")
             info("A geracao usa todos os usuarios, mesmo que um login especifico tenha sido informado.")
@@ -379,7 +380,21 @@ def wizard_mapeamento(current_login="usr001"):
         gen_priv = result
         break
 
-    # ETAPA 3 — Nome da regra
+    # ETAPA 3 — Privilegios de relatorios por modulo?
+    while True:
+        wizard_box("WIZARD — Mapeamento de Acessos")
+        wizard_step(3, 9, "Gerar/atualizar privilegios de relatorios por modulo?")
+        info("Cria ou atualiza regras REL_<modulo> com todos os relatorios do dominio.")
+        info("A geracao e modulo-wide: quando habilitada, considera todos os usuarios ativos.")
+        print()
+        result = wizard_prompt_yn("Gerar privilegios de relatorios?", "N")
+        if result is None:
+            info("Wizard cancelado.")
+            return login
+        gen_report_priv = result
+        break
+
+    # ETAPA 4 — Nome da regra
     if gen_priv and not is_org_mode:
         if batch:
             default_rule = "ACESSOS_BATCH"
@@ -387,7 +402,7 @@ def wizard_mapeamento(current_login="usr001"):
             default_rule = f"ACESSOS_{login.upper()[:8]}"
         while True:
             wizard_box("WIZARD — Mapeamento de Acessos")
-            wizard_step(3, 8, "Nome do grupo de regras")
+            wizard_step(4, 9, "Nome do grupo de regras")
             info("Identificador do grupo de regras no Protheus (max 10 caracteres).")
             print()
             val = input(f"  {B}Nome da regra{R} [{D}{default_rule} | X = cancelar{R}]: ").strip()
@@ -402,10 +417,10 @@ def wizard_mapeamento(current_login="usr001"):
     else:
         rule_name = ""
 
-    # ETAPA 4 — Menu canonico?
+    # ETAPA 5 — Menu canonico?
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(4, 8, "Gerar menu canonico por modulo?")
+        wizard_step(5, 9, "Gerar menu canonico por modulo?")
         info("Cria um menu unico por modulo com todas as rotinas encontradas.")
         info("A exibicao final continua sendo controlada por privilegios.")
         print()
@@ -416,11 +431,11 @@ def wizard_mapeamento(current_login="usr001"):
         gen_menu = result
         break
 
-    # ETAPA 5 — Modo do vinculo do menu
+    # ETAPA 6 — Modo do vinculo do menu
     if gen_menu:
         while True:
             wizard_box("WIZARD — Mapeamento de Acessos")
-            wizard_step(5, 8, "Como tratar os vinculos atuais do modulo?")
+            wizard_step(6, 9, "Como tratar os vinculos atuais do modulo?")
             info("S = substituir vinculos antigos do mesmo modulo")
             info("A = manter os existentes e adicionar o menu canonico")
             print()
@@ -436,10 +451,10 @@ def wizard_mapeamento(current_login="usr001"):
                 break
             warn("Opcao invalida. Use S ou A.")
 
-    # ETAPA 6 — Dashboard?
+    # ETAPA 7 — Dashboard?
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(6, 8, "Gerar dashboard HTML?")
+        wizard_step(7, 9, "Gerar dashboard HTML?")
         info("Gera um dashboard grafico com a arvore de menus e permissoes.")
         print()
         result = wizard_prompt_yn("Gerar dashboard?", "N")
@@ -449,10 +464,10 @@ def wizard_mapeamento(current_login="usr001"):
         gen_dash = result
         break
 
-    # ETAPA 7 — Reusar ou apagar arquivos anteriores?
+    # ETAPA 8 — Reusar ou apagar arquivos anteriores?
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(7, 8, "Reusar arquivos ou apagar e recriar?")
+        wizard_step(8, 9, "Reusar arquivos ou apagar e recriar?")
         info("S = apagar arquivos gerados anteriores e mapear do zero")
         info("N = manter arquivos existentes e complementar o mapeamento")
         print()
@@ -463,16 +478,17 @@ def wizard_mapeamento(current_login="usr001"):
         clean_files = result
         break
 
-    # ETAPA 8 — Confirmacao
+    # ETAPA 9 — Confirmacao
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(8, 8, "Confirmacao")
+        wizard_step(9, 9, "Confirmacao")
 
         user_disp = login if not batch else f"{Y}TODOS (batch){R}"
         if gen_priv and is_org_mode:
             priv_disp = f"{G}SIM{R} (SQL organizacional por camadas)"
         else:
             priv_disp = f"{G}SIM{R} ({rule_name})" if gen_priv else f"{D}NAO{R}"
+        report_priv_disp = f"{G}SIM{R} (REL_<modulo>, modulo-wide)" if gen_report_priv else f"{D}NAO{R}"
         menu_disp = f"{G}SIM{R} ({'substituir' if menu_link_mode == 'replace' else 'adicionar'})" if gen_menu else f"{D}NAO{R}"
         dash_disp = f"{G}SIM{R}" if gen_dash else f"{D}NAO{R}"
         clean_disp = f"{G}APAGAR{R}" if clean_files else f"{D}REUSAR{R}"
@@ -480,6 +496,7 @@ def wizard_mapeamento(current_login="usr001"):
         wizard_summary("Resumo da operacao", [
             ("Usuario       ", user_disp),
             ("Gerar SQL     ", priv_disp),
+            ("Relatorios    ", report_priv_disp),
             ("Gerar Menu    ", menu_disp),
             ("Gerar Dashboard", dash_disp),
             ("Arquivos      ", clean_disp),
@@ -501,6 +518,10 @@ def wizard_mapeamento(current_login="usr001"):
 
     if clean_files:
         _clear_generated_mapping_files()
+
+    if gen_report_priv and not batch:
+        warn("Privilegios de relatorios sao modulo-wide. Mapeando todos os usuarios ativos.")
+        run_report_privileges()
 
     if gen_menu and not batch:
         warn("Menus canonicos sao gerados com base em TODOS os usuarios ativos.")
@@ -538,14 +559,14 @@ def wizard_mapeamento(current_login="usr001"):
                         run_scoped_admin("department", dept, schema=schema, conn=report.get("_conn"))
                 return login
             else:
-                run_batch_organizational("2")
+                run_batch_organizational("2", gen_report_priv=gen_report_priv)
                 return login
 
-        run_batch_organizational("2")
+        run_batch_organizational("2", gen_report_priv=gen_report_priv)
         return login
 
     if batch:
-        run_batch(gen_priv=gen_priv, rule_name=rule_name, gen_dash=gen_dash, gen_menu=gen_menu, menu_link_mode=menu_link_mode)
+        run_batch(gen_priv=gen_priv, rule_name=rule_name, gen_dash=gen_dash, gen_menu=gen_menu, menu_link_mode=menu_link_mode, gen_report_priv=gen_report_priv)
     else:
         report, schema, login_result = run_mapping(login)
         if report:
@@ -1453,9 +1474,6 @@ def menu():
     print(row(f"{L}║{R}  {B}5{R} │ {W}Validacao API (Protheus){R}"))
     print(row(f"{L}║{R}    │ {D}Saneamento e validacao cruzada via API{R}"))
 
-    print(row(f"{L}║{R}  {B}7{R} │ {W}Privilegios de relatorios{R}"))
-    print(row(f"{L}║{R}    │ {D}Gerar regras REL_<modulo> em batch{R}"))
-
     if is_org:
         print(row(f"{L}║{R}  {D}{'─' * (BOX - 3)}{R}"))
         print(row(f"{L}║{R}  {D}  Modo: {G}CAMADA ORGANIZACIONAL{R}"))
@@ -1601,6 +1619,30 @@ def run_generate_canonical_menus(reports, schema, filename="canonical_menus.sql"
     success(f"Script de menus salvo em: {C['bold']}{sql_path}{C['reset']}")
 
 
+def _generate_report_privileges(all_reports, schema, conn):
+    all_reports = _filter_ignored_group_users(all_reports)
+    generator = ReportPrivilegeGenerator(all_reports, schema, conn=conn)
+    catalog = generator.build_catalog()
+    if not catalog:
+        warn("Nenhum relatorio identificado nos menus dos usuarios.")
+        return None
+
+    sql = generator.generate_sql()
+    sql_path = generator.save_sql(sql)
+    routines_count = sum(len(data.get("routines", {})) for data in catalog.values())
+    links_count = sum(len(data.get("user_ids", [])) for data in catalog.values())
+
+    ok()
+    success(f"Script de privilegios de relatorios salvo em: {C['bold']}{sql_path}{C['reset']}")
+    print()
+    print(f"  {C['cyan']}{'─' * 45}{C['reset']}")
+    print(f"  Modulos/dominios ............... {C['green']}{len(catalog)}{C['reset']}")
+    print(f"  Relatorios no script ........... {routines_count}")
+    print(f"  Vinculos usuario/regra ......... {links_count}")
+    print(f"  {C['cyan']}{'─' * 45}{C['reset']}")
+    return sql_path
+
+
 def run_report_privileges():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -1649,26 +1691,7 @@ def run_report_privileges():
                 warn("Nenhum relatorio gerado. Abortando.")
                 return
 
-            all_reports = _filter_ignored_group_users(all_reports)
-            generator = ReportPrivilegeGenerator(all_reports, schema, conn=conn)
-            catalog = generator.build_catalog()
-            if not catalog:
-                warn("Nenhum relatorio identificado nos menus dos usuarios.")
-                return
-
-            sql = generator.generate_sql()
-            sql_path = generator.save_sql(sql)
-            routines_count = sum(len(data.get("routines", {})) for data in catalog.values())
-            links_count = sum(len(data.get("user_ids", [])) for data in catalog.values())
-
-            ok()
-            success(f"Script de privilegios de relatorios salvo em: {C['bold']}{sql_path}{C['reset']}")
-            print()
-            print(f"  {C['cyan']}{'─' * 45}{C['reset']}")
-            print(f"  Modulos/domínios ............... {C['green']}{len(catalog)}{C['reset']}")
-            print(f"  Relatorios no script ........... {routines_count}")
-            print(f"  Vinculos usuario/regra ......... {links_count}")
-            print(f"  {C['cyan']}{'─' * 45}{C['reset']}")
+            _generate_report_privileges(all_reports, schema, conn)
     except Exception as e:
         fail(str(e))
         warn("Verifique:")
@@ -1687,7 +1710,7 @@ def spin(text, duration=1.0):
         i += 1
 
 
-def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace"):
+def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace", gen_report_priv=False):
     if choice is not None:
         gen_priv = (choice == "2")
         gen_dash = (choice == "3")
@@ -1695,7 +1718,7 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
 
     if cfg.PRIVILEGE_MODE == "organizational_layer" and gen_priv:
         warn("Modo organizacional ativo: redirecionando para geracao SQL por camadas.")
-        run_batch_organizational("2")
+        run_batch_organizational("2", gen_report_priv=gen_report_priv)
         return
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -1785,6 +1808,10 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
                     link_mode=menu_link_mode,
                     conn=conn,
                 )
+
+            if gen_report_priv and all_reports:
+                section("RELATORIOS")
+                _generate_report_privileges(all_reports, schema, conn)
 
     except Exception as e:
         fail(str(e))
@@ -2796,6 +2823,7 @@ def _clear_generated_mapping_files():
         "clusters_*.html",
         "clusters_*.json",
         "*_organizacional.sql",
+        "relatorios_privileges.sql",
     ]
     preserved_files = {"clean_privileges.sql"}
 
@@ -3142,7 +3170,7 @@ def run_generate_org_sql():
         fail(str(e))
 
 
-def run_batch_organizational(choice):
+def run_batch_organizational(choice, gen_report_priv=False):
     global _saved_llm_clusters
     from src.organizational_privileges import OrganizationalPrivilegeGenerator
 
@@ -3227,6 +3255,10 @@ def run_batch_organizational(choice):
                 warn("Nenhum usuario com rotinas. Abortando.")
                 return
             all_reports = apply_department_canonicalization(filtered_reports)
+
+            if gen_report_priv:
+                section("RELATORIOS")
+                _generate_report_privileges(all_reports, schema, conn)
 
             print(f"\n  {C['cyan']}{chr(0x2502)}{C['reset']} {C['bold']}Analisando camadas organizacionais...{C['reset']}")
 
@@ -3523,9 +3555,6 @@ def main():
 
         elif choice == "5":
             menu_validacao_api()
-
-        elif choice == "7":
-            run_report_privileges()
 
         elif choice == "6":
             if is_org:

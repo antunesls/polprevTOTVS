@@ -27,6 +27,19 @@ def _routine_domain(function_code):
     return "OUT"
 
 
+def _module_short(module_code, function_code=""):
+    code = str(module_code or "").strip().upper()
+    if code:
+        if code.startswith("SIGA") and len(code) > 4:
+            code = code[4:]
+        elif code.replace(".", "", 1).isdigit():
+            code = ""
+        code = "".join(ch for ch in code if ch.isalnum() or ch == "_")
+        if code:
+            return code[:6]
+    return _routine_domain(function_code)
+
+
 def _item_under_reports_folder(item_id, items_by_id):
     current = items_by_id.get(item_id)
     visited = set()
@@ -47,6 +60,7 @@ def _item_under_reports_folder(item_id, items_by_id):
 def collect_report_routines(report):
     result = {}
     for menu in report.get("menus", []) or []:
+        menu_module = str(menu.get("module") or "").strip()
         items = menu.get("items", []) or []
         items_by_id = {str(item.get("item_id")): item for item in items if item.get("item_id") is not None}
         for item in items:
@@ -58,10 +72,11 @@ def collect_report_routines(report):
             by_prefix = is_report_function(function_code)
             if not by_folder and not by_prefix:
                 continue
-            result[function_code] = {
+            domain = _module_short(menu_module, function_code)
+            result[(domain, function_code)] = {
                 "routine": function_code,
                 "description": str(item.get("description") or "").strip(),
-                "domain": _routine_domain(function_code),
+                "domain": domain,
                 "source": "folder" if by_folder else "prefix",
             }
     return sorted(result.values(), key=lambda item: item["routine"])
@@ -106,6 +121,31 @@ class ReportPrivilegeGenerator:
                 pass
         return 1
 
+    def _load_existing_rule_ids(self):
+        if not self.conn:
+            return {}
+        rules_pk = self._resolve_col("SYS_RULES", ["RL__ID", "RUL_ID", "ID"])
+        rules_name = self._resolve_col("SYS_RULES", ["RL__CODIGO", "RUL_NAME", "NAME", "RULES_NAME"])
+        if not rules_pk or not rules_name:
+            return {}
+        try:
+            from src.database import fetch_dicts
+            rows = fetch_dicts(self.conn, f"SELECT {rules_pk}, {rules_name} FROM SYS_RULES")
+        except Exception:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute(f"SELECT {rules_pk}, {rules_name} FROM SYS_RULES")
+                rows = [dict(zip([col[0] for col in cursor.description], row)) for row in cursor.fetchall()]
+            except Exception:
+                return {}
+        result = {}
+        for row in rows:
+            rule_id = str(row.get(rules_pk, "")).strip()
+            rule_name = str(row.get(rules_name, "")).strip()
+            if rule_id and rule_name:
+                result[rule_name] = rule_id
+        return result
+
     def build_catalog(self):
         catalog = {}
         for report in self.reports:
@@ -123,7 +163,7 @@ class ReportPrivilegeGenerator:
             catalog[domain]["user_ids"] = sorted(catalog[domain]["user_ids"])
         return catalog
 
-    def generate_sql(self, rule_prefix="REL"):
+    def generate_sql(self, rule_prefix="REL", existing_rule_ids=None):
         catalog = self.build_catalog()
         lines = [
             "-- ==============================================",
@@ -151,17 +191,24 @@ class ReportPrivilegeGenerator:
         usr_col = self._resolve_col("SYS_RULES_USR_RULES", ["USER_ID", "URR_USR_ID", "USR_ID", "RUR_USR_ID"])
         usr_rul_col = self._resolve_col("SYS_RULES_USR_RULES", ["USR_RL_ID", "URR_RUL_ID", "RUL_ID", "RUR_RUL_ID"])
 
+        if existing_rule_ids is None:
+            existing_rule_ids = self._load_existing_rule_ids()
+
         next_rule_seq = extract_auto_rule_sequence(self._get_max_auto_rule_sequence())
         total_routines = 0
         total_links = 0
 
         for domain in sorted(catalog.keys()):
-            rule_id = format_auto_rule_id(next_rule_seq)
-            next_rule_seq += 1
             rule_name = self._fit_column_value("SYS_RULES", rules_name, f"{rule_prefix}_{domain}" if domain else rule_prefix)
             rule_desc = self._fit_column_value("SYS_RULES", rules_desc, f"Relatorios do modulo {domain}")
+            rule_id = str(existing_rule_ids.get(rule_name, "")).strip()
+            updating_existing = bool(rule_id)
+            if not updating_existing:
+                rule_id = format_auto_rule_id(next_rule_seq)
+                next_rule_seq += 1
 
-            lines.append(f"-- Modulo {domain} | Regra {rule_name}")
+            action = f"Atualizar {rule_id}" if updating_existing else f"Criar {rule_id}"
+            lines.append(f"-- Modulo {domain} | Regra {rule_name} | {action}")
             insert_cols = []
             insert_vals = []
             if rules_pk:
@@ -176,7 +223,7 @@ class ReportPrivilegeGenerator:
             if rules_type:
                 insert_cols.append(rules_type)
                 insert_vals.append(self._sanitize(" "))
-            if insert_cols:
+            if insert_cols and not updating_existing:
                 lines.append(f"INSERT INTO SYS_RULES ({', '.join(insert_cols)})")
                 lines.append(f"VALUES ({', '.join(insert_vals)});")
 
@@ -202,12 +249,20 @@ class ReportPrivilegeGenerator:
                     trn_cols.append(trn_del)
                     trn_vals.append(self._sanitize(" "))
                 if trn_cols:
+                    if updating_existing and trn_rul and trn_func:
+                        where = f"{trn_rul} = {self._sanitize(rule_id)} AND {trn_func} = {self._sanitize(routine_code)}"
+                        if trn_del:
+                            where += f" AND {trn_del} = {self._sanitize(' ')}"
+                        lines.append(f"IF NOT EXISTS (SELECT 1 FROM SYS_RULES_TRANSACT WHERE {where})")
                     lines.append(f"INSERT INTO SYS_RULES_TRANSACT ({', '.join(trn_cols)})")
                     lines.append(f"VALUES ({', '.join(trn_vals)});")
                     total_routines += 1
 
             if usr_col and usr_rul_col:
                 for user_id in catalog[domain]["user_ids"]:
+                    if updating_existing:
+                        where = f"{usr_col} = {self._sanitize(user_id)} AND {usr_rul_col} = {self._sanitize(rule_id)}"
+                        lines.append(f"IF NOT EXISTS (SELECT 1 FROM SYS_RULES_USR_RULES WHERE {where})")
                     lines.append(f"INSERT INTO SYS_RULES_USR_RULES ({usr_col}, {usr_rul_col})")
                     lines.append(f"VALUES ({self._sanitize(user_id)}, {self._sanitize(rule_id)});")
                     total_links += 1

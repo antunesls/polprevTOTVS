@@ -14,7 +14,7 @@ Ferramenta para mapear os acessos de um usuário do Protheus ERP, listando menus
 | **2. Mapear + Privilégios** | Além do mapeamento, gera script SQL para criar um novo grupo de privilégios (`SYS_RULES`) baseado nos acessos do usuário. Gera `output/{login}_privileges.sql` |
 | **3. Mapear + Dashboard** | Mapeia e gera dashboard HTML com gráficos, árvore de menu e tabela pesquisável. Gera `output/dashboard.html` |
 | **4. Menu canônico por módulo** | Gera SQL para criar um menu único por módulo em `MPMENU_*` com todas as rotinas do módulo e vincular usuários em `SYS_USR_MODULE`. Gera `output/canonical_menus.sql` |
-| **7. Privilégios de relatórios** | Gera um privilégio `REL_<módulo>` por domínio de relatório (`CTB`, `FIN`, `MAT`...), usando relatórios em pasta "Relatórios" ou prefixo com 4ª letra `R`, e vincula aos usuários que possuem relatórios daquele domínio. Gera `output/relatorios_privileges.sql` |
+| **Wizard > Privilégios de relatórios** | Dentro do wizard principal, gera ou atualiza privilégios `REL_<módulo>` por domínio de relatório (`CTB`, `FIN`, `MAT`...), usando relatórios em pasta "Relatórios" ou prefixo com 4ª letra `R`. A geração é módulo-wide e vincula os usuários que possuem relatórios daquele domínio. Gera `output/relatorios_privileges.sql` |
 | **Ferramentas > Analisar telemetria** | Confronta o uso real de rotinas coletado em métricas Prometheus com o JSON exportado de usuários/acessos. Gera `output/telemetry_analysis.json` e `output/telemetry_analysis.html` |
 
 ### Destaques do mapeamento
@@ -314,7 +314,6 @@ python run.py
 ║  4 │ Parametrizacao                                ║
 ║  5 │ Validacao API (Protheus)                      ║
 ║  6 │ Relatorio por departamento (modo organizacional)║
-║  7 │ Privilegios de relatorios                    ║
 ║  0 │ Sair                                          ║
 ╚════════════════════════════════════════════════════╝
 

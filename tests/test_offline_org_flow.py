@@ -36,14 +36,15 @@ class WizardMapeamentoTest(unittest.TestCase):
             with patch("builtins.input", side_effect=[
                 "",       # ETAPA 1: ENTER = batch
                 "N",      # ETAPA 2: gerar SQL? nao
-                "N",      # ETAPA 4: gerar menu? nao
-                "N",      # ETAPA 6: gerar dashboard? nao
-                "N",      # NEW: apagar arquivos? nao (reusar)
+                "N",      # ETAPA 3: gerar relatorios? nao
+                "N",      # ETAPA 5: gerar menu? nao
+                "N",      # ETAPA 7: gerar dashboard? nao
+                "N",      # ETAPA 8: apagar arquivos? nao (reusar)
                 "S",      # confirmacao
             ]):
                 run.wizard_mapeamento("usr001")
 
-            mock_batch.assert_called_once_with(gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace")
+            mock_batch.assert_called_once_with(gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace", gen_report_priv=False)
             mock_batch_org.assert_not_called()
 
     def test_wizard_asks_reuse_or_delete_delete_mode(self):
@@ -56,9 +57,10 @@ class WizardMapeamentoTest(unittest.TestCase):
                 with patch("builtins.input", side_effect=[
                     "",       # ETAPA 1: ENTER = batch
                     "N",      # ETAPA 2: gerar SQL? nao
-                    "N",      # ETAPA 4: gerar menu? nao
-                    "N",      # ETAPA 6: gerar dashboard? nao
-                    "S",      # NEW: apagar arquivos? sim
+                    "N",      # ETAPA 3: gerar relatorios? nao
+                    "N",      # ETAPA 5: gerar menu? nao
+                    "N",      # ETAPA 7: gerar dashboard? nao
+                    "S",      # ETAPA 8: apagar arquivos? sim
                     "S",      # confirmacao
                 ]):
                     run.wizard_mapeamento("usr001")
@@ -81,6 +83,7 @@ class OrganizationalDashboardFlowTest(unittest.TestCase):
                 "clusters_TESTE.html",
                 "clusters_TESTE.json",
                 "TESTE_organizacional.sql",
+                "relatorios_privileges.sql",
             ]
             preserved_files = [
                 "export.json",
@@ -392,10 +395,11 @@ class ScopedAdminFlowTest(unittest.TestCase):
             with patch("builtins.input", side_effect=[
                 "joao",    # ETAPA 1: usuario joao
                 "S",       # ETAPA 2: gerar SQL
-                "N",       # ETAPA 4: gerar menu
-                "N",       # ETAPA 6: gerar dashboard
-                "N",       # ETAPA 7: reusar
-                "S",       # ETAPA 8: confirmacao
+                "N",       # ETAPA 3: gerar relatorios
+                "N",       # ETAPA 5: gerar menu
+                "N",       # ETAPA 7: gerar dashboard
+                "N",       # ETAPA 8: reusar
+                "S",       # ETAPA 9: confirmacao
             ]), patch("run._ask_org_scope", return_value="user") as mock_scope:
                 run.wizard_mapeamento("usr001")
 
@@ -417,10 +421,11 @@ class ScopedAdminFlowTest(unittest.TestCase):
             with patch("builtins.input", side_effect=[
                 "maria",   # ETAPA 1: usuario maria
                 "S",       # ETAPA 2: gerar SQL
-                "N",       # ETAPA 4: gerar menu
-                "N",       # ETAPA 6: gerar dashboard
-                "N",       # ETAPA 7: reusar
-                "S",       # ETAPA 8: confirmacao
+                "N",       # ETAPA 3: gerar relatorios
+                "N",       # ETAPA 5: gerar menu
+                "N",       # ETAPA 7: gerar dashboard
+                "N",       # ETAPA 8: reusar
+                "S",       # ETAPA 9: confirmacao
             ]), patch("run._ask_org_scope", return_value="department") as mock_scope:
                 run.wizard_mapeamento("usr001")
 

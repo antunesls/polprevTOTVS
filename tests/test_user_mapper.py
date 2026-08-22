@@ -125,6 +125,37 @@ class UserMapperBlockedUsersTest(unittest.TestCase):
         self.assertEqual(result["user_ids"], ["1"])
         self.assertEqual(built_reports, ["joao"])
 
+    def test_map_menu_modules_returns_module_code_by_menu(self):
+        mapper = SchemaAwareUserMapper()
+
+        def fake_fetch_dicts(conn, query, params=()):
+            self.assertIn("USR_ARQMENU", query)
+            self.assertIn("USR_CODMOD", query)
+            return [
+                {"USR_ARQMENU": "MENU_COMPRAS", "USR_CODMOD": "SIGACOM"},
+                {"USR_ARQMENU": "MENU_PCP", "USR_CODMOD": "SIGAPCP"},
+            ]
+
+        with patch("src.user_mapper.fetch_dicts", side_effect=fake_fetch_dicts):
+            menu_ids, menu_col, module_by_menu = mapper.map_menu_modules("000001")
+
+        self.assertEqual(menu_ids, ["MENU_COMPRAS", "MENU_PCP"])
+        self.assertEqual(menu_col, "USR_ARQMENU")
+        self.assertEqual(module_by_menu, {"MENU_COMPRAS": "SIGACOM", "MENU_PCP": "SIGAPCP"})
+
+    def test_map_menu_tree_fills_menu_module_from_module_map(self):
+        mapper = SchemaAwareUserMapper()
+
+        def fake_fetch_dicts(conn, query, params=()):
+            self.assertIn("FROM MPMENU_MENU", query)
+            return [{"M_ID": "MENU_COMPRAS", "M_NAME": "COMPRAS_COMPRAS", "M_MODULE": 2.0}]
+
+        with patch("src.user_mapper.fetch_dicts", side_effect=fake_fetch_dicts):
+            with patch.object(SchemaAwareUserMapper, "_map_menu_items", return_value=[]):
+                menus = mapper.map_menu_tree(["MENU_COMPRAS"], "USR_ARQMENU", {"MENU_COMPRAS": "SIGACOM"})
+
+        self.assertEqual(menus[0]["module"], "SIGACOM")
+
 
 class UserMapperAccessMatrixTest(unittest.TestCase):
     def test_group_default_requires_explicit_permission(self):

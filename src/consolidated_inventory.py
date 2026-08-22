@@ -1,3 +1,6 @@
+from src.report_privilege_generator import collect_report_routines
+
+
 def _routine_code(item):
     if isinstance(item, dict):
         return str(item.get("code") or item.get("routine") or "").strip().upper()
@@ -48,6 +51,67 @@ def _merge_feature_list(existing_features, proposed_features):
             merged[key] = feat_copy
 
     return list(merged.values())
+
+
+def _merge_report_privilege_rules(rules, reports):
+    report_rules = {}
+    for rep in reports or []:
+        login = str(rep.get("user") or "").strip()
+        user_id = str(rep.get("user_id") or login).strip()
+        user_entry = {"user_id": user_id or login, "login": login}
+        for routine in collect_report_routines(rep):
+            domain = str(routine.get("domain") or "OUT").strip().upper()
+            rule_name = f"REL_{domain}" if domain else "REL"
+            rule_info = report_rules.setdefault(rule_name, {
+                "rule_description": f"Relatorios do modulo {domain}",
+                "users": {},
+                "routines": {},
+            })
+            if login or user_id:
+                rule_info["users"][login or user_id] = user_entry
+            routine_code = str(routine.get("routine") or "").strip().upper()
+            if routine_code:
+                rule_info["routines"][routine_code] = str(routine.get("description") or "").strip()
+
+    for rule_name, info in sorted(report_rules.items()):
+        routines_out = [
+            {
+                "routine": routine_code,
+                "description": description,
+                "features": [],
+                "status": "FALTANTE",
+            }
+            for routine_code, description in sorted(info["routines"].items())
+        ]
+        users_out = sorted(info["users"].values(), key=lambda u: str(u.get("login") or u.get("user_id") or ""))
+
+        existing = next((rule for rule in rules if rule["rule_name"] == rule_name), None)
+        if existing:
+            existing_routines = {rt.get("routine") for rt in existing.get("routines", [])}
+            for routine_out in routines_out:
+                if routine_out["routine"] not in existing_routines:
+                    existing.setdefault("routines", []).append(routine_out)
+                    existing["action"] = "COMPLEMENTAR"
+
+            existing_users = {str(u.get("login") or u.get("user_id") or "") for u in existing.get("users", [])}
+            for user_out in users_out:
+                user_key = str(user_out.get("login") or user_out.get("user_id") or "")
+                if user_key not in existing_users:
+                    existing.setdefault("users", []).append(user_out)
+                    existing["action"] = "COMPLEMENTAR"
+        else:
+            rules.append({
+                "rule_id": None,
+                "rule_name": rule_name,
+                "rule_description": info["rule_description"],
+                "source": "NOVO",
+                "tier": "RELATORIO",
+                "action": "CRIAR",
+                "has_excess": False,
+                "users": users_out,
+                "groups": [],
+                "routines": routines_out,
+            })
 
 
 def build_consolidated_inventory(
@@ -351,6 +415,8 @@ def build_consolidated_inventory(
             "groups": [],
             "routines": routines_out,
         })
+
+    _merge_report_privilege_rules(rules, reports)
 
     for rule in rules:
         rule["routines"] = sorted(rule["routines"], key=lambda r: r["routine"])

@@ -192,6 +192,43 @@ class ConsolidatedInventoryTest(unittest.TestCase):
         p_cj_novo = next(r for r in result["rules"] if r["rule_name"] == "P_CJ_NOVO")
         self.assertIsNone(p_cj_novo["rule_id"])
 
+    def test_inventory_includes_report_privilege_rules_by_module(self):
+        reports = [
+            {
+                "user": "joao",
+                "user_id": "000001",
+                "user_depto": "COMPRAS",
+                "routines_summary": [],
+                "menus": [
+                    {
+                        "module": "SIGACOM",
+                        "items": [
+                            {"item_id": "1", "father_id": "", "tp_menu": "1", "description": "Relatorios"},
+                            {"item_id": "2", "father_id": "1", "tp_menu": "2", "function_code": "MATR010", "description": "Relatorio de produtos"},
+                        ],
+                    }
+                ],
+            }
+        ]
+
+        result = build_consolidated_inventory(
+            reports,
+            {},
+            {},
+            set(),
+            {},
+            {},
+            {},
+        )
+
+        rule = next((r for r in result["rules"] if r["rule_name"] == "REL_COM"), None)
+        self.assertIsNotNone(rule)
+        self.assertEqual(rule["source"], "NOVO")
+        self.assertEqual(rule["action"], "CRIAR")
+        self.assertEqual(rule["tier"], "RELATORIO")
+        self.assertEqual(rule["users"], [{"user_id": "000001", "login": "joao"}])
+        self.assertEqual(rule["routines"][0]["routine"], "MATR010")
+
     def test_filters_orphaned_users_from_existing_rules(self):
         orphan_links = {
             "P_COMPRAS": {

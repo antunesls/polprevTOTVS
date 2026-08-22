@@ -512,6 +512,16 @@ def _normalize_access_code(value):
     return c_code
 
 
+def _normalize_menu_key(value):
+    c_key = str(value or "").strip()
+    if "." in c_key:
+        try:
+            c_key = str(int(float(c_key)))
+        except (ValueError, OverflowError):
+            pass
+    return c_key
+
+
 class UserMapper:
     def __init__(self, schema, conn):
         self.schema = schema
@@ -970,6 +980,7 @@ class UserMapper:
     def map_menu_modules(self, user_id):
         usr_col = self.resolve_col("SYS_USR_MODULE", ["USR_ID", "UMD_USR_ID", "USM_USR_ID"])
         menu_col = self.resolve_col("SYS_USR_MODULE", ["USR_ARQMENU", "USR_MODULO", "USR_CODMOD", "UMD_MENU_ID", "MENU_ID", "USM_MENU_ID"])
+        codmod_col = self.resolve_col("SYS_USR_MODULE", ["USR_CODMOD", "CODMOD", "COD_MOD", "MODULE_CODE"])
         access_col = self.resolve_col("SYS_USR_MODULE", ["USR_ACESSO", "ACESSO"])
         del_col = self.resolve_col("SYS_USR_MODULE", ["D_E_L_E_T_"])
 
@@ -986,13 +997,24 @@ class UserMapper:
             where += f" AND {del_col} = ?"
             params.append(" ")
 
+        select_cols = [menu_col]
+        if codmod_col and codmod_col not in select_cols:
+            select_cols.append(codmod_col)
+
         rows = fetch_dicts(self.conn,
-            f"SELECT {menu_col} FROM SYS_USR_MODULE WHERE {where}",
+            f"SELECT {', '.join(select_cols)} FROM SYS_USR_MODULE WHERE {where}",
             params)
 
         menu_ids = [row[menu_col] for row in rows]
+        module_by_menu = {}
+        if codmod_col:
+            for row in rows:
+                menu_key = _normalize_menu_key(row.get(menu_col))
+                module_code = str(row.get(codmod_col) or "").strip()
+                if menu_key and module_code:
+                    module_by_menu[menu_key] = module_code
         print(f"  Menus diretos do usuario (ativos): {len(menu_ids)} encontrados")
-        return menu_ids, menu_col
+        return menu_ids, menu_col, module_by_menu
 
     def map_user_access_codes(self, user_id):
         usr_col = self.resolve_col("SYS_USR_ACCESS", ["USR_ID", "USA_USR_ID", "USER_ID"])
@@ -1035,7 +1057,7 @@ class UserMapper:
 
         return sorted(result, key=lambda item: item["code"])
 
-    def map_menu_tree(self, menu_ids, join_column=None):
+    def map_menu_tree(self, menu_ids, join_column=None, module_by_menu=None):
         if not menu_ids:
             return []
 
@@ -1051,7 +1073,9 @@ class UserMapper:
         use_module_join = (join_column == "USR_MODULO" and m_module is not None)
         join_col = m_module if use_module_join else m_pk
 
-        base_cols = [m_pk, m_module] if use_module_join else [m_pk]
+        base_cols = [m_pk]
+        if m_module:
+            base_cols.append(m_module)
         if m_name:
             base_cols.append(m_name)
 
@@ -1070,11 +1094,14 @@ class UserMapper:
             params)
 
         result = []
+        module_by_menu = module_by_menu or {}
         for menu in menus:
+            module_key = _normalize_menu_key(menu.get(m_module)) if use_module_join and m_module else _normalize_menu_key(menu.get(m_pk))
+            module_code = module_by_menu.get(module_key, "")
             menu_data = {
                 "menu_id": menu[m_pk],
                 "menu_name": menu.get(m_name, "") if m_name else "",
-                "module": menu.get(m_module, "") if m_module else "",
+                "module": module_code or (menu.get(m_module, "") if m_module else ""),
                 "items": self._map_menu_items(menu[m_pk]),
             }
             item_count = len(menu_data["items"])
@@ -1527,8 +1554,16 @@ class UserMapper:
             return None
 
         print(f"\n  {C}[2/4]{R} Mapeando menus do usuario...")
-        menu_ids, menu_col = self.map_menu_modules(user["id"])
-        menu_tree = self.map_menu_tree(menu_ids, menu_col)
+        menu_module_result = self.map_menu_modules(user["id"])
+        if len(menu_module_result) == 3:
+            menu_ids, menu_col, module_by_menu = menu_module_result
+        else:
+            menu_ids, menu_col = menu_module_result
+            module_by_menu = {}
+        try:
+            menu_tree = self.map_menu_tree(menu_ids, menu_col, module_by_menu)
+        except TypeError:
+            menu_tree = self.map_menu_tree(menu_ids, menu_col)
 
         acbrowse_overrides = self.map_system_profile(user["id"])
 
