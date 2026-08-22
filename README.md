@@ -14,6 +14,7 @@ Ferramenta para mapear os acessos de um usuário do Protheus ERP, listando menus
 | **2. Mapear + Privilégios** | Além do mapeamento, gera script SQL para criar um novo grupo de privilégios (`SYS_RULES`) baseado nos acessos do usuário. Gera `output/{login}_privileges.sql` |
 | **3. Mapear + Dashboard** | Mapeia e gera dashboard HTML com gráficos, árvore de menu e tabela pesquisável. Gera `output/dashboard.html` |
 | **4. Menu canônico por módulo** | Gera SQL para criar um menu único por módulo em `MPMENU_*` com todas as rotinas do módulo e vincular usuários em `SYS_USR_MODULE`. Gera `output/canonical_menus.sql` |
+| **7. Privilégios de relatórios** | Gera um privilégio `REL_<módulo>` por domínio de relatório (`CTB`, `FIN`, `MAT`...), usando relatórios em pasta "Relatórios" ou prefixo com 4ª letra `R`, e vincula aos usuários que possuem relatórios daquele domínio. Gera `output/relatorios_privileges.sql` |
 | **Ferramentas > Analisar telemetria** | Confronta o uso real de rotinas coletado em métricas Prometheus com o JSON exportado de usuários/acessos. Gera `output/telemetry_analysis.json` e `output/telemetry_analysis.html` |
 
 ### Destaques do mapeamento
@@ -106,6 +107,7 @@ polprevTOTVS/
 │   ├── discovery.py                # Descoberta de colunas via INFORMATION_SCHEMA
 │   ├── user_mapper.py              # Mapeamento principal (menus, rotinas, privilégios, ACBROWSE)
 │   ├── privilege_generator.py      # Geração de script SQL para SYS_RULES (per_user + grupo de negação)
+│   ├── report_privilege_generator.py # Geração de privilégios REL_<módulo> para relatórios
 │   ├── organizational_privileges.py# Geração do SQL por camadas (Tiers 1-4)
 │   ├── tier3.py                    # Lógica dos conjuntos funcionais / perfis / tier4
 │   ├── consolidated_inventory.py   # Inventário consolidado de regras (delta / admin)
@@ -312,6 +314,7 @@ python run.py
 ║  4 │ Parametrizacao                                ║
 ║  5 │ Validacao API (Protheus)                      ║
 ║  6 │ Relatorio por departamento (modo organizacional)║
+║  7 │ Privilegios de relatorios                    ║
 ║  0 │ Sair                                          ║
 ╚════════════════════════════════════════════════════╝
 
@@ -368,6 +371,7 @@ output/
 ├── usr001_access.json       # Relatório completo (rotinas, features, browse permissions)
 ├── usr001_privileges.sql    # Script SQL para criar regra no SYS_RULES
 ├── dashboard.html           # Dashboard gráfico interativo
+├── relatorios_privileges.sql # Regras REL_<módulo> para relatórios
 └── departamentos/
     ├── COMERCIAL.html       # Relatório por usuário pronto para impressão/PDF
     └── CONTROLADORIA.html

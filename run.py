@@ -17,6 +17,7 @@ import src.config as cfg
 from src.user_mapper import UserMapper
 from src.menu_generator import CanonicalMenuGenerator
 from src.privilege_generator import PrivilegeGenerator, save_report_json
+from src.report_privilege_generator import ReportPrivilegeGenerator
 from src.dashboard import generate_html
 from src.department_validation_report import generate_department_validation_reports
 from src.file_logger import start_file_logging, stop_file_logging
@@ -1452,6 +1453,9 @@ def menu():
     print(row(f"{L}║{R}  {B}5{R} │ {W}Validacao API (Protheus){R}"))
     print(row(f"{L}║{R}    │ {D}Saneamento e validacao cruzada via API{R}"))
 
+    print(row(f"{L}║{R}  {B}7{R} │ {W}Privilegios de relatorios{R}"))
+    print(row(f"{L}║{R}    │ {D}Gerar regras REL_<modulo> em batch{R}"))
+
     if is_org:
         print(row(f"{L}║{R}  {D}{'─' * (BOX - 3)}{R}"))
         print(row(f"{L}║{R}  {D}  Modo: {G}CAMADA ORGANIZACIONAL{R}"))
@@ -1595,6 +1599,82 @@ def run_generate_canonical_menus(reports, schema, filename="canonical_menus.sql"
     sql_path = generator.save_sql(sql, filename)
     ok()
     success(f"Script de menus salvo em: {C['bold']}{sql_path}{C['reset']}")
+
+
+def run_report_privileges():
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    section("CONEXAO")
+    spin("Conectando ao banco MSSQL...", 0.6)
+    try:
+        with get_connection() as conn:
+            ok("Conectado com sucesso!")
+
+            section("DISCOVERY")
+            spin("Descobrindo estrutura das tabelas...", 1.0)
+            schema = discover_columns_for_tables(SCHEMA_TABLES, conn)
+            ok()
+            print_schema_summary(schema)
+
+            section("RELATORIOS")
+            mapper = UserMapper(schema, conn)
+            users = mapper.list_non_blocked_users()
+            if not users:
+                warn("Nenhum usuario nao bloqueado encontrado.")
+                return
+
+            all_reports = []
+            fail_count = 0
+            total = len(users)
+            print(f"\n  {C['cyan']}{chr(0x250C)}{'─' * 45}{chr(0x2510)}{C['reset']}")
+            for index, user_info in enumerate(users, 1):
+                login = user_info["login"]
+                login_display = login if login else f"ID_{user_info['id']}"
+                print(f"\r  {C['cyan']}[{index}/{total}]{C['reset']} \033[1m{login_display}\033[0m", end="", flush=True)
+                try:
+                    report = mapper.build_full_report(login)
+                    if report is None:
+                        fail_count += 1
+                        continue
+                    report["_conn"] = conn
+                    save_report_json(report, login)
+                    all_reports.append(report)
+                except Exception as e:
+                    error(f"Erro ao mapear {login_display}: {e}")
+                    fail_count += 1
+            print(f"\n  {C['cyan']}{chr(0x2514)}{'─' * 45}{chr(0x2518)}{C['reset']}")
+            print(f"  Mapeados: {C['green']}{len(all_reports)}{C['reset']} | Falhas: {C['red']}{fail_count}{C['reset']}")
+
+            if not all_reports:
+                warn("Nenhum relatorio gerado. Abortando.")
+                return
+
+            all_reports = _filter_ignored_group_users(all_reports)
+            generator = ReportPrivilegeGenerator(all_reports, schema, conn=conn)
+            catalog = generator.build_catalog()
+            if not catalog:
+                warn("Nenhum relatorio identificado nos menus dos usuarios.")
+                return
+
+            sql = generator.generate_sql()
+            sql_path = generator.save_sql(sql)
+            routines_count = sum(len(data.get("routines", {})) for data in catalog.values())
+            links_count = sum(len(data.get("user_ids", [])) for data in catalog.values())
+
+            ok()
+            success(f"Script de privilegios de relatorios salvo em: {C['bold']}{sql_path}{C['reset']}")
+            print()
+            print(f"  {C['cyan']}{'─' * 45}{C['reset']}")
+            print(f"  Modulos/domínios ............... {C['green']}{len(catalog)}{C['reset']}")
+            print(f"  Relatorios no script ........... {routines_count}")
+            print(f"  Vinculos usuario/regra ......... {links_count}")
+            print(f"  {C['cyan']}{'─' * 45}{C['reset']}")
+    except Exception as e:
+        fail(str(e))
+        warn("Verifique:")
+        info("  - SQL Server esta rodando?")
+        info("  - ODBC Driver 17 instalado?")
+        info("  - Credenciais corretas?")
 
 
 def spin(text, duration=1.0):
@@ -3443,6 +3523,9 @@ def main():
 
         elif choice == "5":
             menu_validacao_api()
+
+        elif choice == "7":
+            run_report_privileges()
 
         elif choice == "6":
             if is_org:
