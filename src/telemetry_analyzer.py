@@ -151,6 +151,196 @@ def _allowed_access_value(value):
     return str(value or "").strip().upper() in ("PERMITIDO", "SEM_REGRA")
 
 
+def _default_browse_features():
+    from src.user_mapper import BROWSE_FEATURES
+
+    features = {}
+    for menu_oper, name in enumerate(BROWSE_FEATURES, start=1):
+        features[name] = {
+            "access": "PERMITIDO",
+            "access_raw": "1",
+            "rule_name": "",
+            "menu_oper": menu_oper,
+            "menu_def": "",
+        }
+    return features
+
+
+def _normalize_existing_rules(existing_rules):
+    normalized = {}
+    for rule_name, funcs in (existing_rules or {}).items():
+        for func, feature_names in (funcs or {}).items():
+            code = normalize_routine_code(func)
+            if not code or not feature_names:
+                continue
+            if code not in normalized:
+                normalized[code] = (str(rule_name), set(feature_names))
+    return normalized
+
+
+def _features_from_existing_rule(rule_name, feature_names):
+    from src.user_mapper import BROWSE_FEATURES
+
+    features = {}
+    for name in sorted(set(feature_names)):
+        menu_oper = BROWSE_FEATURES.index(name) + 1 if name in BROWSE_FEATURES else None
+        features[name] = {
+            "access": "PERMITIDO",
+            "access_raw": "1",
+            "rule_name": str(rule_name),
+            "menu_oper": menu_oper,
+            "menu_def": "",
+        }
+    return features
+
+
+def build_reports_from_telemetry(metrics, mapper, existing_rules=None, min_calls=1, logins=None, progress=None):
+    """Constroi reports sinteticos por usuario usando somente a telemetria de uso real.
+
+    A lista de rotinas de cada usuario vem das metricas Prometheus
+    (routine_users: rotina -> usuario -> calls), e nao do menu atribuido.
+    O report espelha o contrato de UserMapper.build_full_report para manter
+    compatibilidade com PrivilegeGenerator, tier3 e fluxos organizacionais.
+
+    Returns:
+        tuple(list, dict): reports por usuario e resumo da construcao.
+    """
+    routine_users = (metrics or {}).get("routine_users", {}) or {}
+    normalized_rules = _normalize_existing_rules(existing_rules)
+
+    usage_by_user = defaultdict(dict)
+    for routine, users in routine_users.items():
+        routine_code = normalize_routine_code(routine)
+        if not routine_code:
+            continue
+        for user, user_info in (users or {}).items():
+            user_code = normalize_user_code(user)
+            if not user_code:
+                continue
+            calls = _int_calls((user_info or {}).get("calls"))
+            current = usage_by_user[user_code].get(routine_code)
+            if current is None or calls > current.get("calls", 0):
+                usage_by_user[user_code][routine_code] = {
+                    "module": str((user_info or {}).get("module") or "").strip(),
+                    "calls": calls,
+                }
+
+    if logins is not None:
+        requested = [normalize_user_code(login) for login in logins if normalize_user_code(login)]
+        known_users = {}
+        unknown_requested = []
+        for login in requested:
+            user = mapper.find_user(login)
+            if user:
+                known_users[login] = user
+            else:
+                unknown_requested.append(login)
+        source_users = known_users
+    else:
+        unknown_requested = []
+        source_users = {
+            normalize_user_code(user.get("login")): user
+            for user in mapper.list_non_blocked_users()
+            if normalize_user_code(user.get("login"))
+        }
+
+    description_lookup = getattr(mapper, "find_routine_description", None)
+    description_cache = {}
+
+    def _routine_description(routine):
+        if routine not in description_cache:
+            description_cache[routine] = str(description_lookup(routine) or "").strip() if description_lookup else ""
+        return description_cache[routine]
+
+    telemetry_logins = set(usage_by_user.keys())
+    unknown_logins = sorted(telemetry_logins - set(source_users.keys())) if logins is None else sorted(set(unknown_requested))
+
+    reports = []
+    users_skipped_no_usage = 0
+    processed = 0
+    total = len(source_users)
+
+    for login in sorted(source_users.keys()):
+        user = source_users[login]
+        usage = usage_by_user.get(login, {})
+        processed += 1
+        if progress:
+            progress(processed, total, login)
+
+        routines = []
+        features_from_rules = 0
+        features_synthetic = 0
+        for routine in sorted(usage.keys()):
+            usage_info = usage[routine]
+            if usage_info.get("calls", 0) < int(min_calls):
+                continue
+            rule_match = normalized_rules.get(routine)
+            if rule_match:
+                features = _features_from_existing_rule(rule_match[0], rule_match[1])
+                feature_source = "existing_rule"
+                features_from_rules += 1
+            else:
+                features = _default_browse_features()
+                feature_source = "synthetic_default"
+                features_synthetic += 1
+            routines.append(
+                {
+                    "routine": routine,
+                    "description": _routine_description(routine),
+                    "menu_name": "",
+                    "module": usage_info.get("module", ""),
+                    "in_menu": False,
+                    "features": features,
+                    "has_explicit_privilege": True,
+                    "effective_access": "PERMITIDO",
+                    "decision_source": "TELEMETRY",
+                    "denial_reason": "",
+                    "browse_permissions": [],
+                    "disabled_by_acbrowse": False,
+                    "acbrowse_status": "",
+                    "telemetry_calls": usage_info.get("calls", 0),
+                    "feature_source": feature_source,
+                }
+            )
+
+        if not routines:
+            users_skipped_no_usage += 1
+            continue
+
+        reports.append(
+            {
+                "user": login,
+                "user_id": user.get("id", ""),
+                "user_depto": str(user.get("depto") or "").strip(),
+                "user_name": str(user.get("name") or "").strip(),
+                "total_menus": 0,
+                "total_routines": len(routines),
+                "groups": [],
+                "access_codes": [],
+                "menus": [],
+                "routines_summary": routines,
+                "privileges_raw": {},
+                "existing_privilege_sets": [],
+                "privilege_recommendations": {},
+                "_telemetry_source": {
+                    "enabled": True,
+                    "min_calls": int(min_calls),
+                    "routines_count": len(routines),
+                    "features_from_existing_rules": features_from_rules,
+                    "features_synthetic": features_synthetic,
+                },
+            }
+        )
+
+    summary = {
+        "users_with_usage": len(reports),
+        "users_skipped_no_usage": users_skipped_no_usage,
+        "unknown_logins": unknown_logins,
+        "min_calls": int(min_calls),
+    }
+    return reports, summary
+
+
 def _build_allowed_access(reports):
     allowed_by_user = defaultdict(dict)
     allowed_by_routine = defaultdict(dict)

@@ -9,7 +9,7 @@ from src.config import OUTPUT_DIR
 from src.discovery import column_exists
 from src.database import fetch_all, fetch_dicts
 from src.privilege_generator import build_negation_group_section, extract_auto_rule_sequence, format_auto_rule_id, save_report_json
-from src.tier3 import apply_department_canonicalization, build_department_common_routines, load_existing_rules, match_profile_to_existing_rules, normalize_tier3_sets, routine_code, routine_permissions
+from src.tier3 import apply_department_canonicalization, build_department_common_routines, load_existing_rules, load_routine_linked_users, match_profile_to_existing_rules, normalize_tier3_sets, routine_code, routine_permissions
 
 C = {
     "reset": "\033[0m",   "bold": "\033[1m",
@@ -81,6 +81,7 @@ class OrganizationalPrivilegeGenerator:
         self._resolved_cols = {}
         self._routine_user_metrics = _load_routine_user_metrics()
         self._existing_rules = load_existing_rules(self.conn) or {}
+        self._routine_linked_users = load_routine_linked_users(self.conn) if self.conn else {}
 
         self.tier1_routines = set()
         self.tier2_routines = {}
@@ -550,6 +551,11 @@ class OrganizationalPrivilegeGenerator:
         remaining = {}
         promoted = []
         for name, info in self.tier3_routines.items():
+            # Subgrupos de departamento nao sobem para o Tier 2 (evita over-grant
+            # para usuarios do depto que nao usam a rotina).
+            if info.get("subgroup"):
+                remaining[name] = info
+                continue
             members = [m for m in info.get("members", []) if m in login_dept]
             if not members:
                 remaining[name] = info
@@ -641,6 +647,8 @@ class OrganizationalPrivilegeGenerator:
             }
             if entries[0][1].get("reuses_existing_rule"):
                 merged_info["reuses_existing_rule"] = entries[0][1]["reuses_existing_rule"]
+            if any(e[1].get("subgroup") for e in entries):
+                merged_info["subgroup"] = True
 
             result[final_name] = merged_info
             used_names.add(final_name)
@@ -660,6 +668,7 @@ class OrganizationalPrivilegeGenerator:
             covered_tier123.update(routine_code(item) for item in info["routines"])
 
         total_exclusive = 0
+        pruned_covered = 0
         for rep in self.reports:
             user = rep["user"]
             user_routines = self._user_routine_set(rep)
@@ -673,9 +682,20 @@ class OrganizationalPrivilegeGenerator:
             covered_user = self.tier1_routines | dept_common | tier3_for_user
             exclusive = user_routines - covered_user
 
+            # Poda de cobertura: rotina ja concedida por regra a qual o usuario
+            # esta vinculado (direta ou por grupo) nao gera privilegio exclusivo.
+            if self._routine_linked_users:
+                covered_linked = {rt for rt in exclusive if str(user).strip().upper() in self._routine_linked_users.get(rt, set())}
+                if covered_linked:
+                    pruned_covered += len(covered_linked)
+                    exclusive -= covered_linked
+
             if exclusive:
                 self.tier4_routines[user] = exclusive
                 total_exclusive += 1
+
+        if pruned_covered:
+            print(f"  {Y}[COBERTURA]{R} {pruned_covered} rotina(s) ja amarradas a regras vinculadas podadas do Tier 4.")
 
         print(f"  Usuarios com rotinas exclusivas: {G}{total_exclusive}{R}")
         if total_exclusive:
@@ -855,12 +875,102 @@ class OrganizationalPrivilegeGenerator:
             }
             singles_promoted += 1
 
-        if promoted_count or singles_promoted:
+        subgroup_promoted = self._promote_small_department_groups()
+
+        if promoted_count or singles_promoted or subgroup_promoted:
             self.tier4_routines = {}
             self._compute_tier4()
-            total = promoted_count + singles_promoted
-            detail = f" ({promoted_count} pares + {singles_promoted} individuais)" if promoted_count and singles_promoted else ""
+            total = promoted_count + singles_promoted + subgroup_promoted
+            parts = []
+            if promoted_count:
+                parts.append(f"{promoted_count} pares")
+            if singles_promoted:
+                parts.append(f"{singles_promoted} individuais")
+            if subgroup_promoted:
+                parts.append(f"{subgroup_promoted} grupos de depto")
+            detail = f" ({', '.join(parts)})" if parts else ""
             print(f"  {G}{total} conjuntos promovidos de residuais compartilhados para TIER3{detail}{R}")
+
+    def _promote_small_department_groups(self, min_group=2):
+        """Promove rotinas residuais usadas por um grupo pequeno (>= 2 usuarios)
+        todos do MESMO departamento para um conjunto compartilhado P_CJ_<depto>,
+        evitando replica-las em N regras individuais P_US_*.
+
+        Os conjuntos criados sao marcados como 'subgroup' para NAO serem
+        escalados a Tier 2 (depto inteiro) pela promocao por maioria.
+        """
+        G = C["green"]; R = C["reset"]
+
+        login_dept = {
+            rep["user"]: (rep.get("user_depto", "").strip() or "SEM_DEPARTAMENTO")
+            for rep in self.reports
+            if rep.get("user")
+        }
+
+        already = set()
+        for info in self.tier3_routines.values():
+            for raw in info.get("routines", []):
+                already.add(routine_code(raw))
+
+        counted = set()
+        for rt_set in self.tier4_routines.values():
+            counted.update(rt_set)
+
+        promoted = 0
+        for rt in sorted(counted):
+            if rt in already:
+                continue
+            users = sorted(u for u, s in self.tier4_routines.items() if rt in s)
+            if self._routine_user_metrics:
+                from src.tier3 import _user_has_any_telemetry
+                users = [u for u in users if _user_has_any_telemetry(u, [rt], self._routine_user_metrics)]
+            if len(users) < min_group:
+                continue
+
+            depts = {login_dept.get(u, "SEM_DEPARTAMENTO") for u in users}
+            if len(depts) != 1:
+                continue
+            dept = next(iter(depts))
+            if not dept or dept == "SEM_DEPARTAMENTO":
+                continue
+
+            perms_union = set()
+            for user in users:
+                for rep in self.reports:
+                    if rep.get("user") == user:
+                        perms_union |= set(routine_permissions(
+                            {"routine": rt, "features": self._routine_features(rep, rt)}
+                        ))
+                        break
+
+            routines_out = [
+                {"code": rt, "permissions": sorted(perms_union)}
+                if perms_union
+                else rt
+            ]
+
+            existing_match = match_profile_to_existing_rules(routines_out, self._existing_rules)
+            name = f"P_CJ_{dept.upper().replace(' ', '_')}"[:20]
+            counter = 1
+            base_name = name
+            while name in self.tier3_routines:
+                name = f"{base_name[:17]}_{counter:02d}"[:20]
+                counter += 1
+
+            stored_name = existing_match or name
+            if existing_match:
+                print(f"  {G}Reaproveitando {existing_match}: grupo de depto {dept} ({len(users)} usuarios, rotina {rt}){R}")
+            else:
+                print(f"  {G}Promovido grupo de depto {dept}: {name} ({len(users)} usuarios, rotina {rt}){R}")
+
+            self.tier3_routines[stored_name] = {
+                "routines": routines_out,
+                "members": users,
+                "subgroup": True,
+            }
+            promoted += 1
+
+        return promoted
 
     def _generate_sql(self):
         G = C["green"]; CY = C["cyan"]; R = C["reset"]; D = C["dim"]; B = C["bold"]; Y = C["yellow"]

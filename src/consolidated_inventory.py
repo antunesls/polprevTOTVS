@@ -53,9 +53,10 @@ def _merge_feature_list(existing_features, proposed_features):
     return list(merged.values())
 
 
-def _merge_report_privilege_rules(rules, reports):
+def _merge_report_privilege_rules(rules, reports, menu_reports=None):
+    source_reports = menu_reports if menu_reports is not None else reports
     report_rules = {}
-    for rep in reports or []:
+    for rep in source_reports or []:
         login = str(rep.get("user") or "").strip()
         user_id = str(rep.get("user_id") or login).strip()
         user_entry = {"user_id": user_id or login, "login": login}
@@ -123,6 +124,7 @@ def build_consolidated_inventory(
     tier3_routines,
     tier4_routines,
     rule_name_to_id=None,
+    menu_reports=None,
 ):
     existing_rules = existing_rules or {}
     existing_links = existing_links or {}
@@ -416,7 +418,7 @@ def build_consolidated_inventory(
             "routines": routines_out,
         })
 
-    _merge_report_privilege_rules(rules, reports)
+    _merge_report_privilege_rules(rules, reports, menu_reports=menu_reports)
 
     for rule in rules:
         rule["routines"] = sorted(rule["routines"], key=lambda r: r["routine"])

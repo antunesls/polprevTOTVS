@@ -1545,6 +1545,69 @@ class UserMapper:
         return {"user_ids": sorted(allowed_user_ids), "routine": routine,
                 "function_id": func_id, "menu_ids": menu_ids}
 
+    def find_routine_description(self, routine):
+        """Busca a descricao global de uma rotina, independente do menu do usuario.
+
+        Ordem de resolucao: MPMENU_FUNCTION -> MPMENU_ITEM -> MPMENU_I18N
+        (qualquer menu que contenha a funcao) e, como fallback,
+        SYS_RULES_TRANSACT.RL__DESROT de regras existentes.
+        """
+        c_routine = str(routine or "").strip().upper()
+        if not c_routine:
+            return ""
+
+        f_pk = self.resolve_col("MPMENU_FUNCTION", ["F_ID", "ID"])
+        f_func = self.resolve_col("MPMENU_FUNCTION", ["F_FUNCTION", "FUNCTION", "F_ROTINA"])
+        i_pk = self.resolve_col("MPMENU_ITEM", ["I_ID", "ID"])
+        i_func = self.resolve_col("MPMENU_ITEM", ["I_ID_FUNC", "ID_FUNC", "I_FUNC_ID"])
+        n_parent = self.resolve_col("MPMENU_I18N", ["N_PAREN_ID", "PAREN_ID", "I18N_PAREN_ID"])
+        n_lang = self.resolve_col("MPMENU_I18N", ["N_LANG", "LANG"])
+        n_desc = self.resolve_col("MPMENU_I18N", ["N_DESC", "DESC", "DESCRIPTION"])
+
+        if f_pk and f_func and i_pk and i_func and n_parent and n_lang and n_desc:
+            candidates = [c_routine]
+            if not c_routine.endswith("()"):
+                candidates.append(c_routine + "()")
+            try:
+                placeholders = ",".join("?" for _ in candidates)
+                f_rows = fetch_dicts(self.conn,
+                    f"SELECT {f_pk} FROM MPMENU_FUNCTION WHERE {f_func} IN ({placeholders})",
+                    candidates)
+                if f_rows:
+                    func_ids = [row[f_pk] for row in f_rows]
+                    ph = ",".join("?" for _ in func_ids)
+                    i_rows = fetch_dicts(self.conn,
+                        f"SELECT {i_pk} FROM MPMENU_ITEM WHERE {i_func} IN ({ph})",
+                        func_ids)
+                    item_ids = [row[i_pk] for row in i_rows]
+                    if item_ids:
+                        ph = ",".join("?" for _ in item_ids)
+                        desc_rows = fetch_dicts(self.conn,
+                            f"SELECT {n_parent}, {n_desc} FROM MPMENU_I18N WHERE {n_parent} IN ({ph}) AND {n_lang} = ?",
+                            item_ids + ["1"])
+                        for row in desc_rows:
+                            desc = str(row.get(n_desc) or "").strip()
+                            if desc:
+                                return desc
+            except Exception:
+                pass
+
+        trn_func = self.resolve_col("SYS_RULES_TRANSACT", ["RL__ROTINA", "FUNCTION", "ROTINA"])
+        trn_desc = self.resolve_col("SYS_RULES_TRANSACT", ["RL__DESROT", "DESCRIPTION", "DESROT"])
+        if trn_func and trn_desc:
+            try:
+                rows = fetch_dicts(self.conn,
+                    f"SELECT {trn_desc} FROM SYS_RULES_TRANSACT WHERE {trn_func} = ?",
+                    (c_routine,))
+                for row in rows:
+                    desc = str(row.get(trn_desc) or "").strip()
+                    if desc:
+                        return desc
+            except Exception:
+                pass
+
+        return ""
+
     def build_full_report(self, login):
         G = "\033[92m"; C = "\033[96m"; Y = "\033[93m"; D = "\033[2m"; B = "\033[1m"; R = "\033[0m"
 

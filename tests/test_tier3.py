@@ -1,6 +1,6 @@
 import unittest
 
-from src.tier3 import apply_department_canonicalization, build_department_analysis, build_department_common_routines, build_equivalent_profile_groups, build_tier4_users, load_existing_rules, match_profile_to_existing_rules, normalize_tier3_sets, routine_permissions, user_routine_items
+from src.tier3 import apply_department_canonicalization, build_department_analysis, build_department_common_routines, build_equivalent_profile_groups, build_tier4_users, load_existing_rules, load_routine_linked_users, match_profile_to_existing_rules, normalize_tier3_sets, routine_permissions, user_routine_items
 
 
 class Tier3FunctionalSetsTest(unittest.TestCase):
@@ -533,6 +533,101 @@ class ExistingRulesTest(unittest.TestCase):
         ]
 
         self.assertEqual(match_profile_to_existing_rules(routines, existing), "P_FULL")
+
+    def test_match_rejects_existing_rule_with_extra_routines(self):
+        existing = {
+            "P_CJ_GUARDINHA_CONTROLADORIA": {
+                "FINA040": {"Visualizar"}, "FINA050": {"Visualizar"},
+                "FINC040": {"Visualizar"}, "FINC050": {"Visualizar"},
+                "MATA010": {"Visualizar"},
+            },
+        }
+        routines = [
+            {"code": "MATA010", "permissions": ["Visualizar"]},
+        ]
+
+        self.assertIsNone(match_profile_to_existing_rules(routines, existing))
+
+    def test_match_requires_exact_routine_set_not_subset(self):
+        existing = {
+            "P_MISTA": {"MATA010": {"Visualizar"}, "MATA020": {"Visualizar"}},
+        }
+        routines = [
+            {"code": "MATA010", "permissions": ["Visualizar"]},
+            {"code": "MATA020", "permissions": ["Visualizar"]},
+        ]
+
+        self.assertEqual(match_profile_to_existing_rules(routines, existing), "P_MISTA")
+
+
+class LoadRoutineLinkedUsersTest(unittest.TestCase):
+    def _build_conn(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE SYS_RULES ([RL__ID] TEXT,[RL__CODIGO] TEXT)")
+        conn.execute("INSERT INTO SYS_RULES VALUES ('1','P_COMPRAS')")
+        conn.execute("INSERT INTO SYS_RULES VALUES ('2','P_VENDAS')")
+        conn.execute("CREATE TABLE SYS_RULES_FEATURES ([RL__ID] TEXT,[RL__ROTINA] TEXT,[RL__DESMDEF] TEXT,[RL__ACESSO] TEXT)")
+        conn.execute("INSERT INTO SYS_RULES_FEATURES VALUES ('1','MATA010','Visualizar','1')")
+        conn.execute("INSERT INTO SYS_RULES_FEATURES VALUES ('2','MATA020','Visualizar','1')")
+        conn.execute("CREATE TABLE SYS_RULES_USR_RULES ([USER_ID] TEXT,[USR_RL_ID] TEXT)")
+        conn.execute("INSERT INTO SYS_RULES_USR_RULES VALUES ('U1','1')")
+        conn.execute("CREATE TABLE SYS_USR ([USR_ID] TEXT,[USR_CODIGO] TEXT)")
+        conn.execute("INSERT INTO SYS_USR VALUES ('U1','JOAO')")
+        conn.execute("INSERT INTO SYS_USR VALUES ('U2','MARIA')")
+        conn.execute("INSERT INTO SYS_USR VALUES ('U3','PEDRO')")
+        conn.execute("CREATE TABLE SYS_RULES_GRP_RULES ([GROUP_ID] TEXT,[GR__RL_ID] TEXT)")
+        conn.execute("INSERT INTO SYS_RULES_GRP_RULES VALUES ('G1','2')")
+        conn.execute("CREATE TABLE SYS_USR_GROUPS ([USR_ID] TEXT,[USR_GRUPO] TEXT)")
+        conn.execute("INSERT INTO SYS_USR_GROUPS VALUES ('U2','G1')")
+        return conn
+
+    def test_covers_direct_and_group_linked_users(self):
+        conn = self._build_conn()
+
+        result = load_routine_linked_users(conn)
+
+        self.assertEqual(result["MATA010"], {"JOAO"})
+        self.assertEqual(result["MATA020"], {"MARIA"})
+        conn.close()
+
+    def test_normalizes_login_to_uppercase(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE SYS_RULES ([RL__ID] TEXT,[RL__CODIGO] TEXT)")
+        conn.execute("INSERT INTO SYS_RULES VALUES ('1','P_PCP')")
+        conn.execute("CREATE TABLE SYS_RULES_FEATURES ([RL__ID] TEXT,[RL__ROTINA] TEXT,[RL__DESMDEF] TEXT,[RL__ACESSO] TEXT)")
+        conn.execute("INSERT INTO SYS_RULES_FEATURES VALUES ('1','MATA010','Visualizar','1')")
+        conn.execute("CREATE TABLE SYS_RULES_USR_RULES ([USER_ID] TEXT,[USR_RL_ID] TEXT)")
+        conn.execute("INSERT INTO SYS_RULES_USR_RULES VALUES ('U1','1')")
+        conn.execute("CREATE TABLE SYS_USR ([USR_ID] TEXT,[USR_CODIGO] TEXT)")
+        conn.execute("INSERT INTO SYS_USR VALUES ('U1','abreuf')")
+
+        result = load_routine_linked_users(conn)
+
+        self.assertEqual(result["MATA010"], {"ABREUF"})
+        conn.close()
+
+    def test_user_without_link_is_not_covered(self):
+        conn = self._build_conn()
+
+        result = load_routine_linked_users(conn)
+
+        self.assertNotIn("PEDRO", result.get("MATA010", set()))
+        self.assertNotIn("PEDRO", result.get("MATA020", set()))
+        conn.close()
+
+    def test_returns_empty_when_tables_missing(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+
+        result = load_routine_linked_users(conn)
+
+        self.assertEqual(result, {})
+        conn.close()
 
     def test_department_analysis_tags_profiles_with_reuses_existing_rule(self):
         reports = [

@@ -68,6 +68,36 @@ A lista `unused_allowed_routines` indica rotinas com acesso efetivo mapeado, mas
 
 Quando `output/metrics.json` existir, a criacao de regras e privilegios passa a usar a telemetria como filtro ativo: rotinas sem chamadas na telemetria sao removidas dos scripts de regras (`SYS_RULES_FEATURES` e `SYS_RULES_TRANSACT`) e dos calculos organizacionais de Tiers. O corte padrao e `min_calls = 1`, ou seja, uma rotina precisa ter pelo menos uma chamada registrada para entrar em nova regra.
 
+### Geracao de privilegios somente por telemetria
+
+Alem do filtro, o Wizard de Mapeamento (opcao 1) oferece na etapa **Fonte das rotinas** a escolha entre:
+
+- `M` — **Menu atribuido** (comportamento padrao): as rotinas vem do menu/perfis atribuidos ao usuario, e a telemetria apenas filtra rotinas sem uso.
+- `T` — **Somente telemetria**: a lista de rotinas de cada usuario e construida a partir do uso real registrado nas metricas (`protheus_routine_user_calls_total`), sem consultar o menu atribuido. O arquivo de metricas e perguntado em seguida (default `output/metrics.json`).
+
+Na fonte `T`, cada rotina usada pelo usuario (corte fixo `min_calls = 1`) entra no report com `effective_access = PERMITIDO` (o uso real e a evidencia do acesso) e as features sao resolvidas assim:
+
+1. **Regras existentes**: se a rotina ja consta em `SYS_RULES_FEATURES` de uma regra existente, as features (nome, `access_raw`, `menu_oper`) sao reaproveitadas da regra.
+2. **Fallback padrao**: sem regra existente, sao sintetizadas as 10 operacoes padrao de browse (`Pesquisar`, `Visualizar`, `Incluir`, `Alterar`, `Excluir`, `Cod.Barra`, `Copiar`, `Retornar`, `Prep.Doc.Saida`, `Extra`) com acesso permitido (`access_raw = 1`, `menu_oper = 1..10`).
+
+O report sintetico mantem o mesmo contrato do mapeamento por menu (`user_id`, `user_depto`, `routines_summary` etc.), portanto toda a cadeia seguinte e preservada: regras `A00001+`, `SYS_RULES_FEATURES`, `SYS_RULES_TRANSACT`, grupo de negacao `*`, modo organizacional com Tiers 1-4 e funcionamento offline. Descricoes de rotina sao buscadas globalmente em `MPMENU_I18N` (qualquer menu que contenha a funcao) com fallback para `SYS_RULES_TRANSACT.RL__DESROT`.
+
+### Relatorios (autoridade exclusiva dos MENUS)
+
+Relatorios sao definidos **somente pelos menus** (pasta "Relatorios" OU prefixo `xxxR*`), nunca pela telemetria. Em toda geracao organizacional — e no modo per_user com fonte telemetria — os relatorios **nao entram nos Tiers nem no SQL individual**: sao extraidos e consolidados automaticamente em regras `REL_<modulo>` (`ReportPrivilegeGenerator`): somente `SYS_RULES_TRANSACT` com acesso `1`, sem matriz de features, com vinculos `SYS_RULES_USR_RULES` por usuario.
+
+- **Fluxo por menu (fonte M)**: a extracao e implicita; `relatorios_privileges.sql` e sempre gerado a partir dos menus, e os relatorios ficam fora dos Tiers/dashboards.
+- **Fluxo por telemetria (fonte T)**: no mesmo run, os menus de todos os usuarios sao mapeados para montar o catalogo de relatorios; esse catalogo poda os relatorios dos reports de telemetria e alimenta o `relatorios_privileges.sql` (modulo-wide). Nenhum relatorio e derivado do uso telemetrico.
+- **`Camadas → 2. Gerar SQL organizacional`**: mesma extracao implicita (relatorios fora dos Tiers + `REL_<modulo>`).
+- O JSON de acesso (`<login>_access.json`) permanece com o conteudo integral (auditoria), incluindo os relatorios.
+
+Limitacoes da fonte `T`:
+
+- **Menu canonico** fica desabilitado (exige mapeamento por menu); dashboards sao gerados sem arvore de menus.
+- Relatorios exigem mapeamento de menus no proprio run (mais lento); sem isso, a rotina usada na telemetria mas nao presente em menu nao e classificada como relatorio.
+- Usuarios sem uso registrado na telemetria sao ignorados (nao geram regra), e logins da telemetria inexistentes no banco sao reportados e descartados.
+- No modo organizacional, a geracao com fonte `T` usa sempre o escopo completo (todos os usuarios com uso registrado); os escopos usuario/departamento do admin permanecem baseados em menu.
+
 ---
 
 ## Modo Organizacional (Camadas / Tiers 1-4)
@@ -89,6 +119,9 @@ O script de saida e `output/<empresa>_organizacional.sql` e inclui `INSERT`s em 
 - **Tier 3 apenas para rotinas com > 5 usuarios**: rotina usada por 5 ou menos usuarios e rebaixada para o Tier 4 (individual) de cada usuario que a possui. O corte (`TIER3_MIN_ROUTINE_USERS = 6`) e fixo.
 - **Promocao por departamento dominante**: se um conjunto do Tier 3 tiver uma proporcao de membros de um mesmo departamento >= `TIER3_MAJORITY_DEPT_RATIO` (padrao `0.90`, configuravel no menu), as rotinas do conjunto sobem para o privilegio do departamento (Tier 2); a minoria (de outros departamentos) recebe a rotina no Tier 4.
 - **Consolidacao de conjuntos com membros identicos**: conjuntos do Tier 3 que compartilham exatamente os mesmos membros sao fundidos em um unico conjunto (nome `P_CJ_<departamento dominante>`), unindo as rotinas.
+- **Reuso exato de regras existentes**: um conjunto so reaproveita o nome de uma regra ja existente em `SYS_RULES` quando o conjunto de rotinas e EXATAMENTE igual ao da regra (regras com rotinas extras — superset — nao sao reaproveitadas, evitando herdar nomes/camadas alheios). Permissoes sao reaproveitadas quando a regra cobre as necessarias.
+- **Grupo pequeno do mesmo departamento**: rotinas residuais usadas por 2 a 5 usuarios que pertencem TODOS ao mesmo departamento sao promovidas a um conjunto compartilhado `P_CJ_<departamento>` (ex.: `P_CJ_QUALIDADE`) em vez de replicadas em N regras individuais `P_US_*`. Esses conjuntos nao sobem para o Tier 2 (evita conceder a rotina a usuarios do departamento que nao a usam).
+- **Poda por cobertura vinculada**: antes de gerar um privilegio exclusivo (Tier 4) ou promover rotinas compartilhadas a conjuntos do Tier 3, rotinas que o usuario JA possui por uma regra a qual esta vinculado (direta via `SYS_RULES_USR_RULES` ou por grupo via `SYS_RULES_GRP_RULES` + `SYS_USR_GROUPS`) sao descartadas, evitando privilegios redundantes.
 - **Grupo de negacao `*`**: quando `LINK_NEGATION_GROUP` esta habilitado (padrao `True`), o script vincula os usuarios mantidos ao grupo de negacao `*` em `SYS_USR_GROUPS` (negacao por padrao). O grupo `*` ja existe no padrao do Protheus; apenas os vinculos sao gerados, de forma idempotente (`IF NOT EXISTS`).
 
 ---

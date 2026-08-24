@@ -229,6 +229,43 @@ class ConsolidatedInventoryTest(unittest.TestCase):
         self.assertEqual(rule["users"], [{"user_id": "000001", "login": "joao"}])
         self.assertEqual(rule["routines"][0]["routine"], "MATR010")
 
+    def test_report_rules_come_from_menu_reports_when_reports_have_no_menus(self):
+        telemetry_reports = [
+            {
+                "user": "joao",
+                "user_id": "000001",
+                "user_depto": "COMPRAS",
+                "routines_summary": [{"routine": "MATA010", "description": "Produtos"}],
+                "menus": [],
+            }
+        ]
+        menu_reports = [
+            {
+                "user": "joao",
+                "user_id": "000001",
+                "user_depto": "COMPRAS",
+                "routines_summary": [],
+                "menus": [
+                    {
+                        "module": "SIGACOM",
+                        "items": [
+                            {"item_id": "1", "father_id": "", "tp_menu": "1", "description": "Relatorios"},
+                            {"item_id": "2", "father_id": "1", "tp_menu": "2", "function_code": "MATR010", "description": "Relatorio de produtos"},
+                        ],
+                    }
+                ],
+            }
+        ]
+
+        result = build_consolidated_inventory(
+            telemetry_reports, {}, {}, set(), {}, {}, {}, menu_reports=menu_reports
+        )
+
+        rule = next((r for r in result["rules"] if r["rule_name"] == "REL_COM"), None)
+        self.assertIsNotNone(rule)
+        self.assertEqual(rule["tier"], "RELATORIO")
+        self.assertEqual(rule["routines"][0]["routine"], "MATR010")
+
     def test_filters_orphaned_users_from_existing_rules(self):
         orphan_links = {
             "P_COMPRAS": {

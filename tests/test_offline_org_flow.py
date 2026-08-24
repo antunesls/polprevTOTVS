@@ -35,16 +35,17 @@ class WizardMapeamentoTest(unittest.TestCase):
              patch("run.OUTPUT_DIR", tempfile.gettempdir()):
             with patch("builtins.input", side_effect=[
                 "",       # ETAPA 1: ENTER = batch
-                "N",      # ETAPA 2: gerar SQL? nao
-                "N",      # ETAPA 3: gerar relatorios? nao
-                "N",      # ETAPA 5: gerar menu? nao
-                "N",      # ETAPA 7: gerar dashboard? nao
-                "N",      # ETAPA 8: apagar arquivos? nao (reusar)
+                "M",      # ETAPA 2: fonte = menu atribuido
+                "N",      # ETAPA 3: gerar SQL? nao
+                "N",      # ETAPA 4: gerar relatorios? nao
+                "N",      # ETAPA 6: gerar menu? nao
+                "N",      # ETAPA 8: gerar dashboard? nao
+                "N",      # ETAPA 9: apagar arquivos? nao (reusar)
                 "S",      # confirmacao
             ]):
                 run.wizard_mapeamento("usr001")
 
-            mock_batch.assert_called_once_with(gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace", gen_report_priv=False)
+            mock_batch.assert_called_once_with(gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace", gen_report_priv=False, telemetry_source=False, metrics_path="")
             mock_batch_org.assert_not_called()
 
     def test_wizard_asks_reuse_or_delete_delete_mode(self):
@@ -56,16 +57,49 @@ class WizardMapeamentoTest(unittest.TestCase):
                  patch("run.run_batch_organizational", return_value=None):
                 with patch("builtins.input", side_effect=[
                     "",       # ETAPA 1: ENTER = batch
-                    "N",      # ETAPA 2: gerar SQL? nao
-                    "N",      # ETAPA 3: gerar relatorios? nao
-                    "N",      # ETAPA 5: gerar menu? nao
-                    "N",      # ETAPA 7: gerar dashboard? nao
-                    "S",      # ETAPA 8: apagar arquivos? sim
+                    "M",      # ETAPA 2: fonte = menu atribuido
+                    "N",      # ETAPA 3: gerar SQL? nao
+                    "N",      # ETAPA 4: gerar relatorios? nao
+                    "N",      # ETAPA 6: gerar menu? nao
+                    "N",      # ETAPA 8: gerar dashboard? nao
+                    "S",      # ETAPA 9: apagar arquivos? sim
                     "S",      # confirmacao
                 ]):
                     run.wizard_mapeamento("usr001")
 
                 mock_clear.assert_called_once()
+
+    def test_wizard_telemetry_source_routes_batch_with_telemetry(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            metrics_path = Path(tmpdir) / "metrics.txt"
+            metrics_path.write_text(
+                'protheus_routine_user_calls_total{module="COM",routine="MATA103()",user="JOAO"} 5.0\n',
+                encoding="utf-8",
+            )
+
+            with patch("run.cfg.PRIVILEGE_MODE", "per_user"), \
+                 patch("run.cfg.EMPRESA_NAME", "TESTE"), \
+                 patch("run.cls"), \
+                 patch("run.run_batch", return_value=None) as mock_batch, \
+                 patch("run.run_batch_organizational", return_value=None) as mock_batch_org, \
+                 patch("run.OUTPUT_DIR", tmpdir):
+                with patch("builtins.input", side_effect=[
+                    "",              # ETAPA 1: ENTER = batch
+                    "T",             # ETAPA 2: fonte = telemetria
+                    str(metrics_path),  # ETAPA 2: arquivo de metricas
+                    "N",             # ETAPA 3: gerar SQL? nao
+                    "N",             # ETAPA 4: gerar relatorios? nao
+                    "N",             # ETAPA 8: gerar dashboard? nao
+                    "N",             # ETAPA 9: apagar arquivos? nao
+                    "S",             # confirmacao
+                ]):
+                    run.wizard_mapeamento("usr001")
+
+                mock_batch.assert_called_once()
+                call_kwargs = mock_batch.call_args[1]
+                self.assertTrue(call_kwargs["telemetry_source"])
+                self.assertEqual(call_kwargs["metrics_path"], str(metrics_path))
+                mock_batch_org.assert_not_called()
 
 
 class OrganizationalDashboardFlowTest(unittest.TestCase):
@@ -394,12 +428,13 @@ class ScopedAdminFlowTest(unittest.TestCase):
              patch("run.run_mapping", return_value=({"user": "joao", "_conn": object(), "user_depto": "COMERCIAL", "routines_summary": []}, {}, "joao")):
             with patch("builtins.input", side_effect=[
                 "joao",    # ETAPA 1: usuario joao
-                "S",       # ETAPA 2: gerar SQL
-                "N",       # ETAPA 3: gerar relatorios
-                "N",       # ETAPA 5: gerar menu
-                "N",       # ETAPA 7: gerar dashboard
-                "N",       # ETAPA 8: reusar
-                "S",       # ETAPA 9: confirmacao
+                "M",       # ETAPA 2: fonte = menu atribuido
+                "S",       # ETAPA 3: gerar SQL
+                "N",       # ETAPA 4: gerar relatorios
+                "N",       # ETAPA 6: gerar menu
+                "N",       # ETAPA 8: gerar dashboard
+                "N",       # ETAPA 9: reusar
+                "S",       # ETAPA 10: confirmacao
             ]), patch("run._ask_org_scope", return_value="user") as mock_scope:
                 run.wizard_mapeamento("usr001")
 
@@ -420,12 +455,13 @@ class ScopedAdminFlowTest(unittest.TestCase):
              patch("run.run_mapping", return_value=({"user": "maria", "_conn": object(), "user_depto": "COMERCIAL", "routines_summary": [{"routine": "MATA010"}]}, {}, "maria")):
             with patch("builtins.input", side_effect=[
                 "maria",   # ETAPA 1: usuario maria
-                "S",       # ETAPA 2: gerar SQL
-                "N",       # ETAPA 3: gerar relatorios
-                "N",       # ETAPA 5: gerar menu
-                "N",       # ETAPA 7: gerar dashboard
-                "N",       # ETAPA 8: reusar
-                "S",       # ETAPA 9: confirmacao
+                "M",       # ETAPA 2: fonte = menu atribuido
+                "S",       # ETAPA 3: gerar SQL
+                "N",       # ETAPA 4: gerar relatorios
+                "N",       # ETAPA 6: gerar menu
+                "N",       # ETAPA 8: gerar dashboard
+                "N",       # ETAPA 9: reusar
+                "S",       # ETAPA 10: confirmacao
             ]), patch("run._ask_org_scope", return_value="department") as mock_scope:
                 run.wizard_mapeamento("usr001")
 

@@ -58,6 +58,10 @@ def _item_under_reports_folder(item_id, items_by_id):
 
 
 def collect_report_routines(report):
+    """Coleciona rotinas de relatorio de um report, EXCLUSIVAMENTE a partir dos
+    menus (pasta 'Relatorios' OU prefixo xxxR*). Relatorios nunca sao derivados
+    da telemetria (routines_summary sem menus).
+    """
     result = {}
     for menu in report.get("menus", []) or []:
         menu_module = str(menu.get("module") or "").strip()
@@ -79,7 +83,52 @@ def collect_report_routines(report):
                 "domain": domain,
                 "source": "folder" if by_folder else "prefix",
             }
+
     return sorted(result.values(), key=lambda item: item["routine"])
+
+
+def extract_report_routines(reports, report_routine_codes=None):
+    """Separa rotinas de relatorio dos reports, para consolidacao em regras REL_<modulo>.
+
+    A identificacao de relatorios usa, por padrao, os menus de cada report
+    (collect_report_routines). Quando `report_routine_codes` (set de codigos
+    upper-case) e informado — caso de reports sinteticos de telemetria, sem
+    menus — o conjunto externo (derivado do catalogo de MENUS) e a autoridade.
+
+    Retorna copias dos reports com routines_summary apenas transacional
+    (rotinas de relatorio removidas) e o total de rotinas de relatorio extraidas.
+    Os reports originais nao sao alterados e continuam alimentando o
+    ReportPrivilegeGenerator.
+    """
+    filtered_reports = []
+    removed_total = 0
+
+    for original_report in reports or []:
+        summary = original_report.get("routines_summary", []) or []
+        if report_routine_codes is not None:
+            report_routines = set(report_routine_codes)
+        else:
+            report_routines = {
+                item["routine"] for item in collect_report_routines(original_report)
+            }
+        if not report_routines:
+            filtered_reports.append(original_report)
+            continue
+
+        kept = [info for info in summary if str(info.get("routine") or "").strip().upper() not in report_routines]
+        removed = len(summary) - len(kept)
+        removed_total += removed
+
+        filtered_report = dict(original_report)
+        filtered_report["routines_summary"] = kept
+        filtered_report["total_routines"] = len(kept)
+        telemetry_source = dict(original_report.get("_telemetry_source") or {})
+        telemetry_source["routines_count"] = len(kept)
+        telemetry_source["report_routines_removed"] = removed
+        filtered_report["_telemetry_source"] = telemetry_source
+        filtered_reports.append(filtered_report)
+
+    return filtered_reports, removed_total
 
 
 class ReportPrivilegeGenerator:

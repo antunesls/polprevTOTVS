@@ -1,6 +1,10 @@
 import unittest
 
-from src.report_privilege_generator import ReportPrivilegeGenerator, collect_report_routines
+from src.report_privilege_generator import (
+    ReportPrivilegeGenerator,
+    collect_report_routines,
+    extract_report_routines,
+)
 
 
 SCHEMA = {
@@ -57,6 +61,75 @@ class ReportPrivilegeGeneratorTest(unittest.TestCase):
         codes = sorted(item["routine"] for item in routines)
 
         self.assertEqual(["CTBA010", "CTBR010", "FINR355"], codes)
+
+    def test_collect_report_routines_returns_empty_without_menus(self):
+        report = {
+            "user": "JOAO",
+            "user_id": "000001",
+            "menus": [],
+            "routines_summary": [
+                {"routine": "MATA103", "description": "Documento de Entrada"},
+                {"routine": "MATR120", "description": "Relacao de Notas"},
+            ],
+        }
+
+        routines = collect_report_routines(report)
+
+        self.assertEqual(routines, [])
+
+    def test_extract_report_routines_partitions_summary_and_annotates(self):
+        report = {
+            "user": "JOAO",
+            "user_id": "000001",
+            "menus": [],
+            "total_routines": 3,
+            "routines_summary": [
+                {"routine": "MATA103", "description": "Documento de Entrada", "features": {"Incluir": {"access_raw": "1"}}},
+                {"routine": "MATR120", "description": "Relacao de Notas", "features": {"Visualizar": {"access_raw": "1"}}},
+                {"routine": "MATR240", "description": "Onde e Usado", "features": {"Visualizar": {"access_raw": "1"}}},
+            ],
+            "_telemetry_source": {"enabled": True, "routines_count": 3},
+        }
+
+        filtered, removed = extract_report_routines([report], report_routine_codes={"MATR120", "MATR240"})
+
+        self.assertEqual(removed, 2)
+        self.assertEqual(report["total_routines"], 3)
+        self.assertEqual(len(report["routines_summary"]), 3)
+
+        filtered_report = filtered[0]
+        self.assertIsNot(filtered_report, report)
+        self.assertEqual([r["routine"] for r in filtered_report["routines_summary"]], ["MATA103"])
+        self.assertEqual(filtered_report["total_routines"], 1)
+        self.assertEqual(filtered_report["_telemetry_source"]["report_routines_removed"], 2)
+        self.assertEqual(filtered_report["_telemetry_source"]["routines_count"], 1)
+
+    def test_extract_report_routines_keeps_reports_without_report_routines(self):
+        report = {
+            "user": "MARIA",
+            "menus": [],
+            "routines_summary": [{"routine": "MATA103", "description": "Documento de Entrada"}],
+            "_telemetry_source": {"enabled": True, "routines_count": 1},
+        }
+
+        filtered, removed = extract_report_routines([report])
+
+        self.assertEqual(removed, 0)
+        self.assertEqual([r["routine"] for r in filtered[0]["routines_summary"]], ["MATA103"])
+        self.assertNotIn("report_routines_removed", filtered[0]["_telemetry_source"])
+
+    def test_extract_report_routines_handles_report_without_telemetry_source(self):
+        report = {
+            "user": "PEDRO",
+            "menus": [{"menu_name": "SIGACOM", "items": []}],
+            "routines_summary": [{"routine": "MATR120", "description": "Relacao"}],
+        }
+
+        filtered, removed = extract_report_routines([report], report_routine_codes={"MATR120"})
+
+        self.assertEqual(removed, 1)
+        self.assertEqual(filtered[0]["routines_summary"], [])
+        self.assertEqual(filtered[0]["total_routines"], 0)
 
     def test_build_catalog_groups_by_first_three_function_letters_and_users(self):
         report_one = build_report("usr001", "000001")

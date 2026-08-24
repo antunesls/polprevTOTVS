@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from collections import defaultdict
 
 
 DEPARTMENT_LLM_CONFIDENCE_THRESHOLD = 0.95
@@ -615,6 +616,10 @@ def match_profile_to_existing_rules(routines, existing_rules):
     for rule_name, rule_routines in existing_rules.items():
         if not rule_routines:
             continue
+        # Reuso so com conjunto de rotinas EXATO: regras que possuem rotinas
+        # alem do perfil (superset) nao devem emprestar o nome ao conjunto.
+        if set(rule_routines.keys()) != set(profile_map.keys()):
+            continue
         covers = True
         for code, required_perms in profile_map.items():
             rule_perms = rule_routines.get(code, set())
@@ -630,3 +635,107 @@ def match_profile_to_existing_rules(routines, existing_rules):
             return rule_name
 
     return None
+
+
+def _fetch_all_rows(conn, table):
+    try:
+        from src.database import fetch_dicts
+        return fetch_dicts(conn, f"SELECT * FROM {table}")
+    except Exception:
+        try:
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM {table}")
+            return [dict(zip([col[0] for col in cur.description], row)) for row in cur.fetchall()]
+        except Exception:
+            return []
+
+
+def _resolve_key(rows, candidates):
+    if not rows:
+        return None
+    sample = rows[0]
+    if isinstance(sample, dict):
+        keys = set(sample.keys())
+    else:
+        keys = set(sample)
+    for candidate in candidates:
+        if candidate in keys:
+            return candidate
+    return None
+
+
+def load_routine_linked_users(conn):
+    """Mapeia, por rotina, os logins de usuarios ja vinculados a alguma regra
+    (direta via SYS_RULES_USR_RULES ou por grupo via SYS_RULES_GRP_RULES +
+    SYS_USR_GROUPS) que contenha a rotina com acesso permitido.
+
+    Retorna {rotina: set(login)}. Degrada para {} em qualquer falha.
+    """
+    existing_rules = load_existing_rules(conn)
+    if not existing_rules:
+        return {}
+
+    rule_rows = _fetch_all_rows(conn, "SYS_RULES")
+    rul_pk = _resolve_key(rule_rows, ["RL__ID", "RUL_ID", "ID"])
+    rul_name = _resolve_key(rule_rows, ["RL__CODIGO", "RUL_NAME", "NAME", "RULES_NAME"])
+    if not rul_pk or not rul_name:
+        return {}
+
+    rule_id_to_name = {}
+    for row in rule_rows:
+        rule_id = str(row.get(rul_pk, "")).strip()
+        name = str(row.get(rul_name, "")).strip()
+        if rule_id and name:
+            rule_id_to_name[rule_id] = name
+
+    usr_rows = _fetch_all_rows(conn, "SYS_USR")
+    usr_pk = _resolve_key(usr_rows, ["USR_ID", "ID"])
+    usr_login = _resolve_key(usr_rows, ["USR_CODIGO", "USR_LOGIN", "LOGIN", "USR_USERNAME", "USR_COD"])
+
+    user_id_to_login = {}
+    if usr_pk and usr_login:
+        for row in usr_rows:
+            user_id_to_login[str(row.get(usr_pk, "")).strip()] = str(row.get(usr_login, "")).strip().upper()
+
+    rule_linked_logins = defaultdict(set)
+
+    link_rows = _fetch_all_rows(conn, "SYS_RULES_USR_RULES")
+    link_usr = _resolve_key(link_rows, ["USER_ID", "URR_USR_ID", "USR_ID", "RUR_USR_ID"])
+    link_rul = _resolve_key(link_rows, ["USR_RL_ID", "URR_RUL_ID", "RUL_ID", "RUR_RUL_ID"])
+    if link_usr and link_rul:
+        for row in link_rows:
+            rule_name = rule_id_to_name.get(str(row.get(link_rul, "")).strip(), "")
+            login = user_id_to_login.get(str(row.get(link_usr, "")).strip(), "")
+            if rule_name and login:
+                rule_linked_logins[rule_name].add(login)
+
+    grp_link_rows = _fetch_all_rows(conn, "SYS_RULES_GRP_RULES")
+    grp_link_grp = _resolve_key(grp_link_rows, ["GROUP_ID", "GRP_ID", "GR__GRUPO"])
+    grp_link_rul = _resolve_key(grp_link_rows, ["GR__RL_ID", "RUL_ID", "RL_ID"])
+    usr_grp_rows = _fetch_all_rows(conn, "SYS_USR_GROUPS")
+    usr_grp_usr = _resolve_key(usr_grp_rows, ["USR_ID", "USG_USR_ID", "USG_USER_ID"])
+    usr_grp_grp = _resolve_key(usr_grp_rows, ["USR_GRUPO", "USG_GRP_ID", "GRP_ID", "USG_GROUP_ID"])
+
+    if grp_link_grp and grp_link_rul and usr_grp_usr and usr_grp_grp:
+        grp_rule_names = {}
+        for row in grp_link_rows:
+            grp_id = str(row.get(grp_link_grp, "")).strip()
+            rule_name = rule_id_to_name.get(str(row.get(grp_link_rul, "")).strip(), "")
+            if grp_id and rule_name:
+                grp_rule_names.setdefault(grp_id, set()).add(rule_name)
+        for row in usr_grp_rows:
+            login = user_id_to_login.get(str(row.get(usr_grp_usr, "")).strip(), "")
+            grp_id = str(row.get(usr_grp_grp, "")).strip()
+            if login and grp_id in grp_rule_names:
+                for rule_name in grp_rule_names[grp_id]:
+                    rule_linked_logins[rule_name].add(login)
+
+    coverage = defaultdict(set)
+    for rule_name, routines in existing_rules.items():
+        logins = rule_linked_logins.get(rule_name, set())
+        if not logins:
+            continue
+        for routine in routines.keys():
+            coverage[routine.upper()] |= logins
+
+    return {routine: set(logins) for routine, logins in coverage.items()}

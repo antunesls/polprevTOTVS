@@ -17,7 +17,7 @@ import src.config as cfg
 from src.user_mapper import UserMapper
 from src.menu_generator import CanonicalMenuGenerator
 from src.privilege_generator import PrivilegeGenerator, save_report_json
-from src.report_privilege_generator import ReportPrivilegeGenerator
+from src.report_privilege_generator import ReportPrivilegeGenerator, collect_report_routines, extract_report_routines
 from src.dashboard import generate_html
 from src.department_validation_report import generate_department_validation_reports
 from src.file_logger import start_file_logging, stop_file_logging
@@ -343,13 +343,15 @@ def wizard_mapeamento(current_login="usr001"):
     gen_menu = False
     menu_link_mode = "replace"
     clean_files = False
+    telemetry_source = False
+    metrics_path = ""
 
     wizard_box("WIZARD — Mapeamento de Acessos", "Passo a passo para mapear usuarios e gerar artefatos")
 
     # ETAPA 1 — Usuario
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(1, 9, "Qual usuario deseja mapear?")
+        wizard_step(1, 10, "Qual usuario deseja mapear?")
         info("Digite o login do usuario ou ENTER para mapear TODOS os usuarios.")
         print()
         val = input(f"  {B}Usuario{R} [{D}{login} | ENTER = TODOS | X = cancelar{R}]: ").strip()
@@ -363,10 +365,47 @@ def wizard_mapeamento(current_login="usr001"):
             batch = True
         break
 
-    # ETAPA 2 — Gerar privilegios?
+    # ETAPA 2 — Fonte das rotinas
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(2, 9, "Gerar script de privilegios (SQL)?")
+        wizard_step(2, 10, "Qual a fonte das rotinas para o mapeamento?")
+        info("M = menu atribuido aos usuarios (comportamento padrao)")
+        info("T = somente telemetria de uso real (rotinas efetivamente utilizadas)")
+        print()
+        val = input(f"  {B}Fonte{R} [{D}M = menu | T = telemetria | X = cancelar{R}]: ").strip().upper()
+        if val == "X":
+            info("Wizard cancelado.")
+            return current_login
+        if not val or val == "M":
+            telemetry_source = False
+            break
+        if val == "T":
+            telemetry_source = True
+            break
+        warn("Opcao invalida. Use M ou T.")
+
+    if telemetry_source:
+        default_metrics = _default_telemetry_metrics_path()
+        while True:
+            wizard_box("WIZARD — Mapeamento de Acessos")
+            wizard_step(2, 10, "Arquivo de telemetria (metricas Prometheus)")
+            info("Arquivo com as metricas protheus_routine_calls_total /")
+            info("protheus_routine_user_calls_total exportadas do ambiente.")
+            print()
+            val = input(f"  {B}Arquivo{R} [{D}{default_metrics} | X = cancelar{R}]: ").strip()
+            if val.upper() == "X":
+                info("Wizard cancelado.")
+                return current_login
+            metrics_path = val or default_metrics
+            if not os.path.exists(metrics_path):
+                warn(f"Arquivo nao encontrado: {metrics_path}")
+                continue
+            break
+
+    # ETAPA 3 — Gerar privilegios?
+    while True:
+        wizard_box("WIZARD — Mapeamento de Acessos")
+        wizard_step(3, 10, "Gerar script de privilegios (SQL)?")
         if is_org_mode:
             info("No modo organizacional, gera um SQL consolidado por camadas.")
             info("A geracao usa todos os usuarios, mesmo que um login especifico tenha sido informado.")
@@ -380,12 +419,17 @@ def wizard_mapeamento(current_login="usr001"):
         gen_priv = result
         break
 
-    # ETAPA 3 — Privilegios de relatorios por modulo?
+    # ETAPA 4 — Privilegios de relatorios por modulo?
+    reports_implicit = is_org_mode or telemetry_source
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(3, 9, "Gerar/atualizar privilegios de relatorios por modulo?")
-        info("Cria ou atualiza regras REL_<modulo> com todos os relatorios do dominio.")
-        info("A geracao e modulo-wide: quando habilitada, considera todos os usuarios ativos.")
+        wizard_step(4, 10, "Gerar/atualizar privilegios de relatorios por modulo?")
+        if reports_implicit:
+            info("Relatorios sao definidos pelos MENUS (pasta Relatorios ou prefixo xxxR*)")
+            info("e consolidados automaticamente em regras REL_<modulo>.")
+        else:
+            info("Cria ou atualiza regras REL_<modulo> com todos os relatorios do dominio.")
+            info("A geracao e modulo-wide: quando habilitada, considera todos os usuarios ativos.")
         print()
         result = wizard_prompt_yn("Gerar privilegios de relatorios?", "N")
         if result is None:
@@ -394,7 +438,7 @@ def wizard_mapeamento(current_login="usr001"):
         gen_report_priv = result
         break
 
-    # ETAPA 4 — Nome da regra
+    # ETAPA 5 — Nome da regra
     if gen_priv and not is_org_mode:
         if batch:
             default_rule = "ACESSOS_BATCH"
@@ -402,7 +446,7 @@ def wizard_mapeamento(current_login="usr001"):
             default_rule = f"ACESSOS_{login.upper()[:8]}"
         while True:
             wizard_box("WIZARD — Mapeamento de Acessos")
-            wizard_step(4, 9, "Nome do grupo de regras")
+            wizard_step(5, 10, "Nome do grupo de regras")
             info("Identificador do grupo de regras no Protheus (max 10 caracteres).")
             print()
             val = input(f"  {B}Nome da regra{R} [{D}{default_rule} | X = cancelar{R}]: ").strip()
@@ -417,25 +461,29 @@ def wizard_mapeamento(current_login="usr001"):
     else:
         rule_name = ""
 
-    # ETAPA 5 — Menu canonico?
-    while True:
-        wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(5, 9, "Gerar menu canonico por modulo?")
-        info("Cria um menu unico por modulo com todas as rotinas encontradas.")
-        info("A exibicao final continua sendo controlada por privilegios.")
-        print()
-        result = wizard_prompt_yn("Gerar menu canonico + vinculos?", "N")
-        if result is None:
-            info("Wizard cancelado.")
-            return login
-        gen_menu = result
-        break
+    # ETAPA 6 — Menu canonico?
+    if telemetry_source:
+        gen_menu = False
+        info("Menus canonicos exigem mapeamento por menu: opcao desabilitada para fonte telemetria.")
+    else:
+        while True:
+            wizard_box("WIZARD — Mapeamento de Acessos")
+            wizard_step(6, 10, "Gerar menu canonico por modulo?")
+            info("Cria um menu unico por modulo com todas as rotinas encontradas.")
+            info("A exibicao final continua sendo controlada por privilegios.")
+            print()
+            result = wizard_prompt_yn("Gerar menu canonico + vinculos?", "N")
+            if result is None:
+                info("Wizard cancelado.")
+                return login
+            gen_menu = result
+            break
 
-    # ETAPA 6 — Modo do vinculo do menu
+    # ETAPA 7 — Modo do vinculo do menu
     if gen_menu:
         while True:
             wizard_box("WIZARD — Mapeamento de Acessos")
-            wizard_step(6, 9, "Como tratar os vinculos atuais do modulo?")
+            wizard_step(7, 10, "Como tratar os vinculos atuais do modulo?")
             info("S = substituir vinculos antigos do mesmo modulo")
             info("A = manter os existentes e adicionar o menu canonico")
             print()
@@ -451,10 +499,10 @@ def wizard_mapeamento(current_login="usr001"):
                 break
             warn("Opcao invalida. Use S ou A.")
 
-    # ETAPA 7 — Dashboard?
+    # ETAPA 8 — Dashboard?
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(7, 9, "Gerar dashboard HTML?")
+        wizard_step(8, 10, "Gerar dashboard HTML?")
         info("Gera um dashboard grafico com a arvore de menus e permissoes.")
         print()
         result = wizard_prompt_yn("Gerar dashboard?", "N")
@@ -464,10 +512,10 @@ def wizard_mapeamento(current_login="usr001"):
         gen_dash = result
         break
 
-    # ETAPA 8 — Reusar ou apagar arquivos anteriores?
+    # ETAPA 9 — Reusar ou apagar arquivos anteriores?
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(8, 9, "Reusar arquivos ou apagar e recriar?")
+        wizard_step(9, 10, "Reusar arquivos ou apagar e recriar?")
         info("S = apagar arquivos gerados anteriores e mapear do zero")
         info("N = manter arquivos existentes e complementar o mapeamento")
         print()
@@ -478,23 +526,31 @@ def wizard_mapeamento(current_login="usr001"):
         clean_files = result
         break
 
-    # ETAPA 9 — Confirmacao
+    # ETAPA 10 — Confirmacao
     while True:
         wizard_box("WIZARD — Mapeamento de Acessos")
-        wizard_step(9, 9, "Confirmacao")
+        wizard_step(10, 10, "Confirmacao")
 
         user_disp = login if not batch else f"{Y}TODOS (batch){R}"
+        fonte_disp = f"{G}TELEMETRIA{R} ({os.path.basename(metrics_path)})" if telemetry_source else f"{D}MENU ATRIBUIDO{R}"
         if gen_priv and is_org_mode:
             priv_disp = f"{G}SIM{R} (SQL organizacional por camadas)"
         else:
             priv_disp = f"{G}SIM{R} ({rule_name})" if gen_priv else f"{D}NAO{R}"
-        report_priv_disp = f"{G}SIM{R} (REL_<modulo>, modulo-wide)" if gen_report_priv else f"{D}NAO{R}"
-        menu_disp = f"{G}SIM{R} ({'substituir' if menu_link_mode == 'replace' else 'adicionar'})" if gen_menu else f"{D}NAO{R}"
+        if reports_implicit:
+            report_priv_disp = f"{G}AUTO{R} (REL_<modulo> dos menus)"
+        else:
+            report_priv_disp = f"{G}SIM{R} (REL_<modulo>, modulo-wide)" if gen_report_priv else f"{D}NAO{R}"
+        if telemetry_source:
+            menu_disp = f"{D}NAO{R} (exige menu)"
+        else:
+            menu_disp = f"{G}SIM{R} ({'substituir' if menu_link_mode == 'replace' else 'adicionar'})" if gen_menu else f"{D}NAO{R}"
         dash_disp = f"{G}SIM{R}" if gen_dash else f"{D}NAO{R}"
         clean_disp = f"{G}APAGAR{R}" if clean_files else f"{D}REUSAR{R}"
 
         wizard_summary("Resumo da operacao", [
             ("Usuario       ", user_disp),
+            ("Fonte         ", fonte_disp),
             ("Gerar SQL     ", priv_disp),
             ("Relatorios    ", report_priv_disp),
             ("Gerar Menu    ", menu_disp),
@@ -519,7 +575,7 @@ def wizard_mapeamento(current_login="usr001"):
     if clean_files:
         _clear_generated_mapping_files()
 
-    if gen_report_priv and not batch:
+    if gen_report_priv and not batch and not reports_implicit:
         warn("Privilegios de relatorios sao modulo-wide. Mapeando todos os usuarios ativos.")
         run_report_privileges()
 
@@ -528,7 +584,7 @@ def wizard_mapeamento(current_login="usr001"):
         info(f"O login informado ({login}) sera usado apenas para o mapeamento individual solicitado.")
         report = None
         if gen_priv or gen_dash:
-            report, schema, login_result = run_mapping(login)
+            report, schema, login_result = run_mapping(login, telemetry_source=telemetry_source, metrics_path=metrics_path)
             if report:
                 if gen_priv:
                     run_generate_privileges(report, schema, login_result, rule_name=rule_name)
@@ -538,6 +594,11 @@ def wizard_mapeamento(current_login="usr001"):
         return login
 
     if is_org_mode and gen_priv:
+        if telemetry_source:
+            info("Fonte telemetria: a geracao organizacional usa todos os usuarios com uso registrado.")
+            run_batch_organizational("2", gen_report_priv=gen_report_priv, telemetry_source=True, metrics_path=metrics_path)
+            return login
+
         if not batch:
             org_scope = _ask_org_scope(login)
             if org_scope is None:
@@ -566,9 +627,9 @@ def wizard_mapeamento(current_login="usr001"):
         return login
 
     if batch:
-        run_batch(gen_priv=gen_priv, rule_name=rule_name, gen_dash=gen_dash, gen_menu=gen_menu, menu_link_mode=menu_link_mode, gen_report_priv=gen_report_priv)
+        run_batch(gen_priv=gen_priv, rule_name=rule_name, gen_dash=gen_dash, gen_menu=gen_menu, menu_link_mode=menu_link_mode, gen_report_priv=gen_report_priv, telemetry_source=telemetry_source, metrics_path=metrics_path)
     else:
-        report, schema, login_result = run_mapping(login)
+        report, schema, login_result = run_mapping(login, telemetry_source=telemetry_source, metrics_path=metrics_path)
         if report:
             if gen_priv:
                 run_generate_privileges(report, schema, login_result, rule_name=rule_name)
@@ -983,7 +1044,7 @@ def _load_existing_links(conn):
     return links
 
 
-def _generate_org_dashboards(all_reports, tier1_routines, tier2_data, tier3_clusters, tier3_unclustered, tier4_users, existing_rules=None, existing_links=None, conn=None):
+def _generate_org_dashboards(all_reports, tier1_routines, tier2_data, tier3_clusters, tier3_unclustered, tier4_users, existing_rules=None, existing_links=None, conn=None, menu_reports=None):
     G = C["green"]; CY = C["cyan"]; R = C["reset"]
     section("DASHBOARD")
 
@@ -1032,6 +1093,7 @@ def _generate_org_dashboards(all_reports, tier1_routines, tier2_data, tier3_clus
         {c.get("name", f"CLUSTER_{i}"): {"routines": c.get("routines", []), "members": c.get("users", []), "reuses_existing_rule": c.get("reuses_existing_rule")} for i, c in enumerate(tier3_clusters or [])},
         tier4_map,
         rule_name_to_id,
+        menu_reports=menu_reports,
     )
 
     from src.html_admin import generate_admin_html
@@ -1513,7 +1575,81 @@ def error(text):
     print(f"  {C['red']}✗ {text}{C['reset']}")
 
 
-def run_mapping(login):
+def _build_telemetry_reports(mapper, conn, login=None, metrics_path=None, progress=None):
+    from src.telemetry_analyzer import build_reports_from_telemetry, load_prometheus_metrics
+    from src.tier3 import load_existing_rules
+
+    resolved_path = metrics_path or _default_telemetry_metrics_path()
+    if not os.path.exists(resolved_path):
+        raise FileNotFoundError(f"Arquivo de telemetria nao encontrado: {resolved_path}")
+
+    metrics = load_prometheus_metrics(resolved_path)
+    existing_rules = load_existing_rules(conn)
+    logins = [login] if login else None
+    reports, summary = build_reports_from_telemetry(
+        metrics, mapper, existing_rules=existing_rules, logins=logins, progress=progress
+    )
+    return reports, summary, resolved_path
+
+
+def _print_telemetry_summary(summary, metrics_path):
+    print(f"  {C['yellow']}[TELEMETRIA]{C['reset']} Fonte: {C['bold']}{metrics_path}{C['reset']} | Corte minimo: {summary.get('min_calls', 1)} chamada(s)")
+    info(f"Usuarios com uso registrado: {summary.get('users_with_usage', 0)} | Sem uso (ignorados): {summary.get('users_skipped_no_usage', 0)}")
+    if summary.get("unknown_logins"):
+        warn(f"Logins da telemetria nao encontrados no banco (ignorados): {', '.join(summary['unknown_logins'])}")
+
+
+def _extract_report_routines_for_tiers(reports, report_routine_codes=None):
+    """Remove rotinas de relatorio dos reports antes dos Tiers.
+
+    report_routine_codes (opcional) e a autoridade de relatorios para reports
+    sem menus (telemetria); quando ausente, usa os menus de cada report.
+    """
+    filtered_reports, removed_total = extract_report_routines(reports, report_routine_codes=report_routine_codes)
+    if removed_total:
+        if report_routine_codes is not None:
+            domain_disp = ""
+            print(f"  {C['yellow']}[RELATORIOS]{C['reset']} {removed_total} rotina(s) de relatorio extraida(s) dos Tiers (catalogo de menus: {len(report_routine_codes)} relatorios){domain_disp}")
+        else:
+            domains = {}
+            for report in reports:
+                for item in collect_report_routines(report):
+                    domains.setdefault(item["domain"], set()).add(item["routine"])
+            domain_disp = ", ".join(f"{domain}={len(routines)}" for domain, routines in sorted(domains.items()))
+            print(f"  {C['yellow']}[RELATORIOS]{C['reset']} {removed_total} rotina(s) de relatorio extraida(s) dos Tiers (REL_<modulo>: {domain_disp})")
+    return filtered_reports, removed_total
+
+
+def _map_all_menu_reports(mapper, conn, progress=None):
+    """Mapeia os menus de todos os usuarios nao bloqueados (fonte autoritativa de relatorios)."""
+    users = mapper.list_non_blocked_users()
+    reports = []
+    total = len(users)
+    for i, user_info in enumerate(users, 1):
+        login = user_info["login"]
+        if progress:
+            progress(i, total, login)
+        try:
+            report = mapper.build_full_report(login)
+        except Exception:
+            report = None
+        if report is None:
+            continue
+        report["_conn"] = conn
+        reports.append(report)
+    return reports
+
+
+def _menu_report_codes(menu_reports):
+    """Conjunto de rotinas de relatorio derivado EXCLUSIVAMENTE dos menus."""
+    codes = set()
+    for report in menu_reports:
+        for item in collect_report_routines(report):
+            codes.add(item["routine"])
+    return codes
+
+
+def run_mapping(login, telemetry_source=False, metrics_path=None):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     section("CONEXAO")
@@ -1531,7 +1667,26 @@ def run_mapping(login):
             section("MAPEAMENTO")
             info(f"Usuario: {C['bold']}{login}{C['reset']}")
             mapper = UserMapper(schema, conn)
-            report = mapper.build_full_report(login)
+
+            report_for_sql = None
+            if telemetry_source:
+                reports, telemetry_summary, resolved_path = _build_telemetry_reports(mapper, conn, login=login, metrics_path=metrics_path)
+                _print_telemetry_summary(telemetry_summary, resolved_path)
+                if not reports:
+                    print()
+                    error("Usuario sem uso registrado na telemetria. Nenhum mapeamento gerado.")
+                    return None, None, login
+                report = reports[0]
+                report["_conn"] = conn
+                menu_reports = _map_all_menu_reports(mapper, conn)
+                report_codes = _menu_report_codes(menu_reports)
+                filtered_reports, removed_reports = _extract_report_routines_for_tiers(reports, report_routine_codes=report_codes)
+                if removed_reports:
+                    report_for_sql = filtered_reports[0]
+                    report_for_sql["_conn"] = conn
+                    _generate_report_privileges(menu_reports, schema, conn)
+            else:
+                report = mapper.build_full_report(login)
 
             if report is None:
                 print()
@@ -1546,6 +1701,8 @@ def run_mapping(login):
             ok()
             success(f"Relatorio salvo em: {C['bold']}{json_path}{C['reset']}")
 
+            if report_for_sql is not None:
+                return report_for_sql, schema, login
             return report, schema, login
 
     except Exception as e:
@@ -1562,6 +1719,11 @@ def run_generate_privileges(report, schema, login, rule_name=None):
         warn("Sem dados de mapeamento. Execute a opcao 1 primeiro.")
         return
 
+    if not report.get("routines_summary"):
+        warn("Usuario sem rotinas transacionais (somente relatorios): SQL individual dispensado.")
+        info("Rotinas de relatorio sao consolidadas em regras REL_<modulo>.")
+        return
+
     section("PRIVILEGIOS")
     info("Gerando script SQL...")
     if rule_name is None:
@@ -1570,8 +1732,12 @@ def run_generate_privileges(report, schema, login, rule_name=None):
         if not rule_name:
             rule_name = default_rule
 
-    filtered_reports = _apply_telemetry_filter_for_rules([report])
-    report_for_sql = filtered_reports[0] if filtered_reports else report
+    if report.get("_telemetry_source"):
+        info("Fonte telemetria: rotinas ja restringidas ao uso real (filtro adicional dispensado).")
+        report_for_sql = report
+    else:
+        filtered_reports = _apply_telemetry_filter_for_rules([report])
+        report_for_sql = filtered_reports[0] if filtered_reports else report
 
     generator = PrivilegeGenerator(report_for_sql, schema)
     sql = generator.generate_sql(rule_name)
@@ -1710,7 +1876,7 @@ def spin(text, duration=1.0):
         i += 1
 
 
-def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace", gen_report_priv=False):
+def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace", gen_report_priv=False, telemetry_source=False, metrics_path=None):
     if choice is not None:
         gen_priv = (choice == "2")
         gen_dash = (choice == "3")
@@ -1718,8 +1884,12 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
 
     if cfg.PRIVILEGE_MODE == "organizational_layer" and gen_priv:
         warn("Modo organizacional ativo: redirecionando para geracao SQL por camadas.")
-        run_batch_organizational("2", gen_report_priv=gen_report_priv)
+        run_batch_organizational("2", gen_report_priv=gen_report_priv, telemetry_source=telemetry_source, metrics_path=metrics_path)
         return
+
+    if telemetry_source and gen_menu:
+        warn("Menus canonicos exigem mapeamento por menu: desabilitados para fonte telemetria.")
+        gen_menu = False
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -1743,56 +1913,112 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
                 warn("Nenhum usuario nao bloqueado encontrado.")
                 return
 
+            telemetry_reports = None
+            if telemetry_source:
+                def _progress(index, total, login):
+                    if index == 1 or index == total or index % 25 == 0:
+                        info(f"Analisando telemetria {index}/{total}: {login}")
+
+                telemetry_reports, telemetry_summary, resolved_path = _build_telemetry_reports(mapper, conn, metrics_path=metrics_path, progress=_progress)
+                _print_telemetry_summary(telemetry_summary, resolved_path)
+                if not telemetry_reports:
+                    warn("Nenhum usuario com uso registrado na telemetria. Abortando.")
+                    return
+
+                for report in telemetry_reports:
+                    report["_conn"] = conn
+
+            telemetry_filtered_by_user = {}
+            telemetry_removed_reports = 0
+            menu_reports = None
+            if telemetry_source and gen_priv:
+                menu_reports = _map_all_menu_reports(mapper, conn)
+                report_codes = _menu_report_codes(menu_reports)
+                filtered_reports, telemetry_removed_reports = _extract_report_routines_for_tiers(telemetry_reports, report_routine_codes=report_codes)
+                telemetry_filtered_by_user = {rep["user"]: rep for rep in filtered_reports}
+
             success_count = 0
             fail_count = 0
             total = len(users)
             all_reports = []
             telemetry_metrics = None
-            if gen_priv and os.path.exists(_default_telemetry_metrics_path()):
+            if not telemetry_source and gen_priv and os.path.exists(_default_telemetry_metrics_path()):
                 from src.telemetry_analyzer import load_prometheus_metrics
                 telemetry_metrics = load_prometheus_metrics(_default_telemetry_metrics_path())
 
             print(f"\n  {C['cyan']}{chr(0x250C)}{'─' * 45}{chr(0x2510)}{C['reset']}")
 
-            for i, user in enumerate(users, 1):
-                login = user["login"]
-                login_display = login if login else f"ID_{user['id']}"
-                print(f"\n  {C['cyan']}[{i}/{total}]{C['reset']} \033[1m{login_display}\033[0m")
+            if telemetry_source:
+                for i, report in enumerate(telemetry_reports, 1):
+                    login = report["user"]
+                    print(f"\n  {C['cyan']}[{i}/{len(telemetry_reports)}]{C['reset']} \033[1m{login}\033[0m")
+                    try:
+                        json_path = save_report_json(report, login)
+                        info(f"  JSON salvo: {json_path}")
+                        all_reports.append(report)
 
-                try:
-                    report = mapper.build_full_report(login)
-                    if report is None:
-                        error(f"Falha ao mapear usuario")
+                        if gen_priv:
+                            report_for_sql = telemetry_filtered_by_user.get(login, report)
+                            if not report_for_sql.get("routines_summary"):
+                                warn("  Somente rotinas de relatorio: SQL individual dispensado (consolidado em REL_<modulo>).")
+                            else:
+                                default_rule = rule_name if rule_name else f"ACESSOS_{login.upper()[:8]}"
+                                generator = PrivilegeGenerator(report_for_sql, schema)
+                                sql = generator.generate_sql(default_rule)
+                                sql_path = generator.save_sql(sql, f"{login}_privileges.sql")
+                                info(f"  Script SQL: {sql_path}")
+
+                        if gen_dash:
+                            html_path = generate_html(json_path)
+                            per_user_html = os.path.join(OUTPUT_DIR, f"{login}_dashboard.html")
+                            if os.path.exists(html_path):
+                                os.replace(html_path, per_user_html)
+                            info(f"  Dashboard: {per_user_html}")
+
+                        success_count += 1
+                    except Exception as e:
+                        error(f"Erro: {e}")
                         fail_count += 1
-                        continue
+            else:
+                for i, user in enumerate(users, 1):
+                    login = user["login"]
+                    login_display = login if login else f"ID_{user['id']}"
+                    print(f"\n  {C['cyan']}[{i}/{total}]{C['reset']} \033[1m{login_display}\033[0m")
 
-                    report["_conn"] = conn
+                    try:
+                        report = mapper.build_full_report(login)
+                        if report is None:
+                            error(f"Falha ao mapear usuario")
+                            fail_count += 1
+                            continue
 
-                    json_path = save_report_json(report, login)
-                    info(f"  JSON salvo: {json_path}")
-                    all_reports.append(report)
+                        report["_conn"] = conn
 
-                    if gen_priv:
-                        default_rule = rule_name if rule_name else f"ACESSOS_{login.upper()[:8]}"
-                        filtered_reports = _apply_telemetry_filter_for_rules([report], metrics=telemetry_metrics)
-                        report_for_sql = filtered_reports[0] if filtered_reports else report
-                        generator = PrivilegeGenerator(report_for_sql, schema)
-                        sql = generator.generate_sql(default_rule)
-                        sql_path = generator.save_sql(sql, f"{login}_privileges.sql")
-                        info(f"  Script SQL: {sql_path}")
+                        json_path = save_report_json(report, login)
+                        info(f"  JSON salvo: {json_path}")
+                        all_reports.append(report)
 
-                    if gen_dash:
-                        html_path = generate_html(json_path)
-                        per_user_html = os.path.join(OUTPUT_DIR, f"{login}_dashboard.html")
-                        if os.path.exists(html_path):
-                            os.replace(html_path, per_user_html)
-                        info(f"  Dashboard: {per_user_html}")
+                        if gen_priv:
+                            default_rule = rule_name if rule_name else f"ACESSOS_{login.upper()[:8]}"
+                            filtered_reports = _apply_telemetry_filter_for_rules([report], metrics=telemetry_metrics)
+                            report_for_sql = filtered_reports[0] if filtered_reports else report
+                            generator = PrivilegeGenerator(report_for_sql, schema)
+                            sql = generator.generate_sql(default_rule)
+                            sql_path = generator.save_sql(sql, f"{login}_privileges.sql")
+                            info(f"  Script SQL: {sql_path}")
 
-                    success_count += 1
+                        if gen_dash:
+                            html_path = generate_html(json_path)
+                            per_user_html = os.path.join(OUTPUT_DIR, f"{login}_dashboard.html")
+                            if os.path.exists(html_path):
+                                os.replace(html_path, per_user_html)
+                            info(f"  Dashboard: {per_user_html}")
 
-                except Exception as e:
-                    error(f"Erro: {e}")
-                    fail_count += 1
+                        success_count += 1
+
+                    except Exception as e:
+                        error(f"Erro: {e}")
+                        fail_count += 1
 
             print(f"\n  {C['cyan']}{chr(0x2514)}{'─' * 45}{chr(0x2518)}{C['reset']}")
             print()
@@ -1809,9 +2035,13 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
                     conn=conn,
                 )
 
-            if gen_report_priv and all_reports:
+            if gen_report_priv and all_reports and not telemetry_source:
                 section("RELATORIOS")
                 _generate_report_privileges(all_reports, schema, conn)
+            elif telemetry_source and gen_priv and telemetry_removed_reports:
+                section("RELATORIOS")
+                info("Rotinas de relatorio extraidas dos SQLs individuais: consolidando em REL_<modulo> (menus).")
+                _generate_report_privileges(menu_reports, schema, conn)
 
     except Exception as e:
         fail(str(e))
@@ -3155,6 +3385,15 @@ def run_generate_org_sql():
             all_reports = _filter_ignored_group_users(all_reports)
             all_reports = _apply_telemetry_filter_for_rules(all_reports)
 
+            # Extracao implicita de relatorios (autoridade: menus).
+            menu_reports = all_reports
+            tier_reports, removed_reports = _extract_report_routines_for_tiers(all_reports)
+            if removed_reports:
+                section("RELATORIOS")
+                info("Rotinas de relatorio extraidas dos Tiers e consolidadas em REL_<modulo> (menus).")
+                _generate_report_privileges(menu_reports, schema, conn)
+            all_reports = tier_reports
+
             zero_routine_users = [rep["user"] for rep in all_reports if len(rep.get("routines_summary", [])) == 0]
             all_reports = [rep for rep in all_reports if len(rep.get("routines_summary", [])) > 0]
             if zero_routine_users:
@@ -3170,7 +3409,7 @@ def run_generate_org_sql():
         fail(str(e))
 
 
-def run_batch_organizational(choice, gen_report_priv=False):
+def run_batch_organizational(choice, gen_report_priv=False, telemetry_source=False, metrics_path=None):
     global _saved_llm_clusters
     from src.organizational_privileges import OrganizationalPrivilegeGenerator
 
@@ -3210,26 +3449,65 @@ def run_batch_organizational(choice, gen_report_priv=False):
 
             all_reports = []
             fail_count = 0
+            menu_reports = None
 
-            for i, user_info in enumerate(users, 1):
-                login = user_info["login"]
-                login_display = login if login else f"ID_{user_info['id']}"
-                print(f"\r  {C['cyan']}[{i}/{total}]{C['reset']} \033[1m{login_display}\033[0m", end="", flush=True)
+            if telemetry_source:
+                def _progress(index, prog_total, login):
+                    if index == 1 or index == prog_total or index % 25 == 0:
+                        print(f"\r  {C['cyan']}[{index}/{prog_total}]{C['reset']} {login}", end="", flush=True)
 
                 try:
-                    report = mapper.build_full_report(login)
-                    if report is None:
-                        fail_count += 1
-                        continue
-
-                    report["_conn"] = conn
-                    json_path = save_report_json(report, login)
-
-                    all_reports.append(report)
-
+                    telemetry_reports, telemetry_summary, resolved_path = _build_telemetry_reports(
+                        mapper, conn, metrics_path=metrics_path, progress=_progress
+                    )
                 except Exception as e:
-                    error(f"Erro ao mapear {login_display}: {e}")
-                    fail_count += 1
+                    fail(str(e))
+                    return
+                print()
+                _print_telemetry_summary(telemetry_summary, resolved_path)
+
+                for report in telemetry_reports:
+                    report["_conn"] = conn
+
+                print(f"  {C['yellow']}[MENUS]{C['reset']} Mapeando menus para catalogo de relatorios...")
+                menu_reports = _map_all_menu_reports(mapper, conn, progress=_progress)
+                report_codes = _menu_report_codes(menu_reports)
+
+                tier_reports, removed_reports = _extract_report_routines_for_tiers(telemetry_reports, report_routine_codes=report_codes)
+                if removed_reports:
+                    section("RELATORIOS")
+                    info("Rotinas de relatorio nao entram nos Tiers: consolidadas em REL_<modulo> (menus).")
+                    _generate_report_privileges(menu_reports, schema, conn)
+
+                for report in tier_reports:
+                    try:
+                        save_report_json(report, report["user"])
+                        all_reports.append(report)
+                    except Exception as e:
+                        error(f"Erro ao salvar report de {report.get('user', '?')}: {e}")
+                        fail_count += 1
+            else:
+                for i, user_info in enumerate(users, 1):
+                    login = user_info["login"]
+                    login_display = login if login else f"ID_{user_info['id']}"
+                    print(f"\r  {C['cyan']}[{i}/{total}]{C['reset']} \033[1m{login_display}\033[0m", end="", flush=True)
+
+                    try:
+                        report = mapper.build_full_report(login)
+                        if report is None:
+                            fail_count += 1
+                            continue
+
+                        report["_conn"] = conn
+                        json_path = save_report_json(report, login)
+
+                        all_reports.append(report)
+
+                    except Exception as e:
+                        error(f"Erro ao mapear {login_display}: {e}")
+                        fail_count += 1
+
+                menu_reports = all_reports
 
             print()
             success_count = len(all_reports)
@@ -3240,7 +3518,18 @@ def run_batch_organizational(choice, gen_report_priv=False):
                 return
 
             all_reports = _filter_ignored_group_users(all_reports)
-            all_reports = _apply_telemetry_filter_for_rules(all_reports)
+            if not telemetry_source:
+                all_reports = _apply_telemetry_filter_for_rules(all_reports)
+
+            # Extracao implicita de relatorios (autoridade: catalogo de MENUS).
+            # Reports sem menus (telemetria) ja foram podados acima via report_codes.
+            if not telemetry_source:
+                tier_reports, removed_reports = _extract_report_routines_for_tiers(all_reports)
+                if removed_reports:
+                    section("RELATORIOS")
+                    info("Rotinas de relatorio extraidas dos Tiers e consolidadas em REL_<modulo> (menus).")
+                    _generate_report_privileges(menu_reports, schema, conn)
+                all_reports = tier_reports
 
             zero_routine_users = []
             filtered_reports = []
@@ -3255,10 +3544,6 @@ def run_batch_organizational(choice, gen_report_priv=False):
                 warn("Nenhum usuario com rotinas. Abortando.")
                 return
             all_reports = apply_department_canonicalization(filtered_reports)
-
-            if gen_report_priv:
-                section("RELATORIOS")
-                _generate_report_privileges(all_reports, schema, conn)
 
             print(f"\n  {C['cyan']}{chr(0x2502)}{C['reset']} {C['bold']}Analisando camadas organizacionais...{C['reset']}")
 
@@ -3290,6 +3575,7 @@ def run_batch_organizational(choice, gen_report_priv=False):
                 sorted(set(rep["user"] for rep in all_reports) - set().union(*[set(info.get("members", [])) for info in gen.tier3_routines.values()] or [set()])),
                 [{"login": user, "exclusive_routines": sorted(routines), "exclusive_count": len(routines)} for user, routines in sorted(gen.tier4_routines.items())],
                 conn=conn,
+                menu_reports=menu_reports,
             )
             _saved_llm_clusters = None
 
