@@ -913,8 +913,9 @@ class UserMapper:
         if name_col:
             select_cols.append(name_col)
 
-        where = f"{login_col} = ?"
-        params = [login]
+        login_norm = str(login or "").strip().lower()
+        where = f"LOWER({login_col}) = LOWER(?)"
+        params = [login_norm]
         where, params = self._apply_non_blocked_user_filter(where, params)
 
         rows = fetch_dicts(self.conn,
@@ -930,7 +931,7 @@ class UserMapper:
         print(f"  \033[92m[OK]\033[0m Usuario{name_info}: \033[1m{user[login_col].strip()}\033[0m (ID: {user[pk]}){depto_info}")
         return {
             "id": user[pk],
-            "login": user[login_col],
+            "login": login_norm,
             "pk_col": pk,
             "depto": user.get(depto_col, "").strip() if depto_col else "",
             "name": user.get(name_col, "").strip() if name_col else "",
@@ -969,7 +970,7 @@ class UserMapper:
         for row in rows:
             users.append({
                 "id": row[pk],
-                "login": row[login_col].strip() if row[login_col] else "",
+                "login": (row[login_col].strip() if row[login_col] else "").lower(),
                 "depto": row[depto_col].strip() if depto_col and row.get(depto_col) else "",
                 "name": row[name_col].strip() if name_col and row.get(name_col) else "",
             })
@@ -1529,7 +1530,7 @@ class UserMapper:
         allowed_user_ids = set()
         c_routine = str(routine or "").strip().upper()
         for row in user_rows:
-            c_login = str(row.get(usr_login) or "").strip()
+            c_login = str(row.get(usr_login) or "").strip().lower()
             if not c_login:
                 continue
             report = self.build_full_report(c_login)
@@ -1611,6 +1612,7 @@ class UserMapper:
     def build_full_report(self, login):
         G = "\033[92m"; C = "\033[96m"; Y = "\033[93m"; D = "\033[2m"; B = "\033[1m"; R = "\033[0m"
 
+        login = str(login or "").strip().lower()
         print(f"\n  {C}[1/4]{R} Buscando usuario '{B}{login}{R}'...")
         user = self.find_user(login)
         if not user:

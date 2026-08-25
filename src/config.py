@@ -14,6 +14,8 @@ IGNORE_SINGLE_USER_DEPARTMENTS = True
 CLUSTER_SIMILARITY_THRESHOLD = 0.4
 MIN_CLUSTER_SIZE = 2
 LLM_MIN_ROUTINE_USERS = 2
+LLM_MIN_ROUTINE_USERS_TELEMETRY = 1
+TELEMETRY_MENU_GROUPING = True
 IGNORED_USER_GROUP_IDS = ["000000"]
 IGNORED_USER_IDS = ["000000"]
 IGNORED_USER_LOGINS = ["ADMINISTRADOR", "ADMIN"]
@@ -78,6 +80,8 @@ def load_user_config():
         globals()["CLUSTER_SIMILARITY_THRESHOLD"] = user_cfg.get("cluster_similarity_threshold", 0.4)
         globals()["MIN_CLUSTER_SIZE"] = user_cfg.get("min_cluster_size", 2)
         globals()["LLM_MIN_ROUTINE_USERS"] = user_cfg.get("llm_min_routine_users", 2)
+        globals()["LLM_MIN_ROUTINE_USERS_TELEMETRY"] = user_cfg.get("llm_min_routine_users_telemetry", 1)
+        globals()["TELEMETRY_MENU_GROUPING"] = user_cfg.get("telemetry_menu_grouping", True)
         globals()["IGNORED_USER_GROUP_IDS"] = user_cfg.get("ignored_user_group_ids", ["000000"])
         globals()["IGNORED_USER_IDS"] = user_cfg.get("ignored_user_ids", ["000000"])
         globals()["IGNORED_USER_LOGINS"] = user_cfg.get("ignored_user_logins", ["ADMINISTRADOR", "ADMIN"])
@@ -115,6 +119,8 @@ def save_user_config():
         "cluster_similarity_threshold": CLUSTER_SIMILARITY_THRESHOLD,
         "min_cluster_size": MIN_CLUSTER_SIZE,
         "llm_min_routine_users": LLM_MIN_ROUTINE_USERS,
+        "llm_min_routine_users_telemetry": LLM_MIN_ROUTINE_USERS_TELEMETRY,
+        "telemetry_menu_grouping": TELEMETRY_MENU_GROUPING,
         "ignored_user_group_ids": [str(g).strip() for g in IGNORED_USER_GROUP_IDS if str(g).strip()],
         "ignored_user_ids": [str(u).strip() for u in IGNORED_USER_IDS if str(u).strip()],
         "ignored_user_logins": [str(l).strip() for l in IGNORED_USER_LOGINS if str(l).strip()],

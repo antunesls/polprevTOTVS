@@ -15,7 +15,7 @@ Ferramenta para mapear os acessos de um usuário do Protheus ERP, listando menus
 | **3. Mapear + Dashboard** | Mapeia e gera dashboard HTML com gráficos, árvore de menu e tabela pesquisável. Gera `output/dashboard.html` |
 | **4. Menu canônico por módulo** | Gera SQL para criar um menu único por módulo em `MPMENU_*` com todas as rotinas do módulo e vincular usuários em `SYS_USR_MODULE`. Gera `output/canonical_menus.sql` |
 | **Wizard > Privilégios de relatórios** | Dentro do wizard principal, gera ou atualiza privilégios `REL_<módulo>` por domínio de relatório (`CTB`, `FIN`, `MAT`...), usando relatórios em pasta "Relatórios" ou prefixo com 4ª letra `R`. A geração é módulo-wide e vincula os usuários que possuem relatórios daquele domínio. Gera `output/relatorios_privileges.sql` |
-| **Ferramentas > Analisar telemetria** | Confronta o uso real de rotinas coletado em métricas Prometheus com o JSON exportado de usuários/acessos. Gera `output/telemetry_analysis.json` e `output/telemetry_analysis.html` |
+| **Ferramentas > Analisar telemetria** | Confronta o uso real de rotinas coletado em métricas Prometheus com o JSON exportado de usuários/acessos. Gera relatório estatístico (média/mediana/percentis/Gini/Pareto) segregado por departamento e usuário, em `output/telemetry_analysis.json` e `output/telemetry_analysis.html` |
 
 ### Destaques do mapeamento
 
@@ -62,9 +62,22 @@ Entradas padrao:
 Saidas geradas:
 
 - `output/telemetry_analysis.json`: dados estruturados da analise.
-- `output/telemetry_analysis.html`: dashboard com top rotinas, top usuarios por rotina, rotinas liberadas sem uso e uso sem acesso efetivo mapeado.
+- `output/telemetry_analysis.html`: dashboard interativo com graficos, estatisticas e segregacao por departamento e usuario.
 
 A lista `unused_allowed_routines` indica rotinas com acesso efetivo mapeado, mas sem uso na telemetria, servindo como candidata a descarte na criacao de novas regras. A lista `used_without_effective_access` mostra usuarios que executaram rotinas sem permissao efetiva correspondente no mapeamento, servindo como ponto de auditoria.
+
+### Relatorio estatistico e segregado (departamento x usuario)
+
+Alem das listas de auditoria, a analise gera um bloco `statistics` no JSON e secoes visuais no HTML com:
+
+- **Estatisticas descritivas** de chamadas por rotina e por usuario: media, mediana, desvio padrao, variancia, minimo, maximo e percentis P25/P75/P90/P95/P99.
+- **Indices de concentracao**: coeficiente de Gini, indice Herfindahl-Hirschman (HHI) e curva de Pareto (participacao dos top 20% de rotinas/usuarios).
+- **Segregacao por departamento** (`by_department`): total de chamadas, participacao no total, usuarios ativos, rotinas e modulos distintos, media/mediana de chamadas por usuario, top rotinas e top usuarios por departamento.
+- **Segregacao por usuario** (`by_user`): ranking por chamadas com depto, rotinas/modulos distintos, rotina mais usada, concentracao no top-5 e perfil de uso (pesado / medio / leve, por percentil).
+- **Agregacao por modulo** (`by_module`) e **matriz departamento x modulo** (`cross_department_module`).
+- **Histograma de usuarios por faixa de chamadas** (`usage_histogram`) e lista `unknown_users` com logins da telemetria nao encontrados no export (agrupados como "NAO MAPEADO").
+
+O dashboard HTML embute o Chart.js (arquivo `src/assets/chart.umd.min.js`) para funcionar offline, com filtro interativo por departamento e busca por usuario. Se o asset local estiver ausente na geracao, o HTML cai para o Chart.js via CDN.
 
 Quando `output/metrics.json` existir, a criacao de regras e privilegios passa a usar a telemetria como filtro ativo: rotinas sem chamadas na telemetria sao removidas dos scripts de regras (`SYS_RULES_FEATURES` e `SYS_RULES_TRANSACT`) e dos calculos organizacionais de Tiers. O corte padrao e `min_calls = 1`, ou seja, uma rotina precisa ter pelo menos uma chamada registrada para entrar em nova regra.
 
@@ -153,6 +166,8 @@ polprevTOTVS/
 │   ├── data_exporter.py            # Export das tabelas para JSON (modo offline)
 │   ├── data_importer.py            # Import do JSON exportado (modo offline)
 │   ├── telemetry_analyzer.py       # Análise de telemetria de rotinas
+│   ├── telemetry_statistics.py     # Estatísticas e agregações por depto/usuário
+│   ├── assets/                     # Chart.js vendored (HTML offline)
 │   ├── api_validator.py            # Validação/saneamento via API do Protheus
 │   ├── file_logger.py              # Logging em arquivo
 │   └── diagnose_columns.py         # Diagnóstico de colunas vs candidatos

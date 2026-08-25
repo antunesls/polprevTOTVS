@@ -37,11 +37,11 @@ class ResidualCoverageTest(unittest.TestCase):
         return gen
 
     def test_covered_users_excluded_from_promoted_set(self):
-        logins = [f"U{i}" for i in range(1, 9)]
+        logins = [f"u{i}" for i in range(1, 9)]
         gen = self._generator(
             logins,
             existing_rules={"P_CJ_GUARDINHA_CONTROLADORIA": {"MATA010": {"Visualizar"}, "FINA040": {"Visualizar"}}},
-            linked_users={"MATA010": {"U1", "U2"}},
+            linked_users={"MATA010": {"u1", "u2"}},
         )
 
         gen._compute_tier4()
@@ -50,16 +50,16 @@ class ResidualCoverageTest(unittest.TestCase):
         self.assertIn("P_CJ_MATA010", gen.tier3_routines)
         self.assertNotIn("P_CJ_GUARDINHA_CONTROLADORIA", gen.tier3_routines)
         members = sorted(gen.tier3_routines["P_CJ_MATA010"]["members"])
-        self.assertEqual(members, [f"U{i}" for i in range(3, 9)])
-        self.assertNotIn("U1", members)
-        self.assertNotIn("U2", members)
+        self.assertEqual(members, [f"u{i}" for i in range(3, 9)])
+        self.assertNotIn("u1", members)
+        self.assertNotIn("u2", members)
 
     def test_all_covered_no_set_created(self):
-        logins = [f"U{i}" for i in range(1, 8)]
+        logins = [f"u{i}" for i in range(1, 8)]
         gen = self._generator(
             logins,
             existing_rules={},
-            linked_users={"MATA010": {f"U{i}" for i in range(1, 8)}},
+            linked_users={"MATA010": {f"u{i}" for i in range(1, 8)}},
         )
 
         gen._compute_tier4()
@@ -69,18 +69,18 @@ class ResidualCoverageTest(unittest.TestCase):
         self.assertEqual(gen.tier4_routines, {})
 
     def test_covered_users_not_in_tier4(self):
-        logins = [f"U{i}" for i in range(1, 8)]
+        logins = [f"u{i}" for i in range(1, 8)]
         gen = self._generator(
             logins,
             existing_rules={},
-            linked_users={"MATA010": {"U1", "U2"}},
+            linked_users={"MATA010": {"u1", "u2"}},
         )
 
         gen._compute_tier4()
 
-        self.assertNotIn("U1", gen.tier4_routines)
-        self.assertNotIn("U2", gen.tier4_routines)
-        self.assertIn("U3", gen.tier4_routines)
+        self.assertNotIn("u1", gen.tier4_routines)
+        self.assertNotIn("u2", gen.tier4_routines)
+        self.assertIn("u3", gen.tier4_routines)
 
 
 def _make_report_dept(login, depto, routines):
@@ -91,6 +91,64 @@ def _make_report_dept(login, depto, routines):
         "menus": [], "routines_summary": summary, "privileges_raw": {},
         "existing_privilege_sets": [], "privilege_recommendations": {},
     }
+
+
+class HybridTier2GroupingTest(unittest.TestCase):
+    def _gen(self, telemetry_reports, menu_reports):
+        gen = OrganizationalPrivilegeGenerator(telemetry_reports, SCHEMA, "EMPRESA", None, grouping_reports=menu_reports)
+        gen._existing_rules = {}
+        gen._routine_linked_users = {}
+        gen._routine_user_metrics = None
+        return gen
+
+    def test_tier2_groups_by_menu_and_filters_by_telemetry_usage(self):
+        menu = [
+            _make_report_dept("bregolon", "Financeiro", ["FINA750", "FINA260", "FINA430"]),
+            _make_report_dept("jdasilva", "Financeiro", ["FINA750", "FINA260", "FINA430"]),
+            _make_report_dept("ptalasso", "Financeiro", ["FINA750", "FINA260", "FINA430"]),
+        ]
+        telemetry = [
+            _make_report_dept("bregolon", "Financeiro", ["FINA070"]),
+            _make_report_dept("jdasilva", "Financeiro", ["FINA750"]),
+            _make_report_dept("ptalasso", "Financeiro", ["FINA750", "FINA260"]),
+        ]
+        gen = self._gen(telemetry, menu)
+
+        gen._compute_tier2()
+
+        self.assertEqual(gen.tier2_routines.get("FINANCEIRO"), {"FINA750", "FINA260"})
+        self.assertEqual(sorted(gen.tier2_members.get("FINANCEIRO")), ["jdasilva", "ptalasso"])
+
+    def test_tier2_without_grouping_uses_strict_intersection_on_telemetry(self):
+        telemetry = [
+            _make_report_dept("bregolon", "Financeiro", ["FINA070"]),
+            _make_report_dept("jdasilva", "Financeiro", ["FINA750"]),
+            _make_report_dept("ptalasso", "Financeiro", ["FINA750", "FINA260"]),
+        ]
+        gen = self._gen(telemetry, None)
+
+        gen._compute_tier2()
+
+        self.assertEqual(gen.tier2_routines.get("FINANCEIRO"), None)
+        self.assertEqual(gen.tier2_members, {})
+
+    def test_tier2_member_requires_usage_in_common_routine(self):
+        menu = [
+            _make_report_dept("bregolon", "Financeiro", ["FINA750"]),
+            _make_report_dept("jdasilva", "Financeiro", ["FINA750"]),
+            _make_report_dept("ptalasso", "Financeiro", ["FINA750"]),
+        ]
+        telemetry = [
+            _make_report_dept("bregolon", "Financeiro", ["FINA070"]),
+            _make_report_dept("jdasilva", "Financeiro", ["FINA750"]),
+            _make_report_dept("ptalasso", "Financeiro", ["FINA750"]),
+        ]
+        gen = self._gen(telemetry, menu)
+
+        gen._compute_tier2()
+
+        self.assertEqual(gen.tier2_routines.get("FINANCEIRO"), {"FINA750"})
+        self.assertEqual(sorted(gen.tier2_members.get("FINANCEIRO")), ["jdasilva", "ptalasso"])
 
 
 class SmallDepartmentGroupTest(unittest.TestCase):

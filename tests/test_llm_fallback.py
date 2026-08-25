@@ -135,6 +135,32 @@ class LlmProgressOutputTest(unittest.TestCase):
         self.assertIn("Tentativa 1/4", text)
         self.assertIn("Tentativa 2/4", text)
 
+    def test_suggest_clusters_min_users_1_sends_all_routines(self):
+        original_api_key = llm_categorizer.llm_cfg.LLM_API_KEY
+        original_call_openrouter = llm_categorizer.call_openrouter
+
+        def fake_call(prompt):
+            return '{"clusters":[],"unclustered":[]}'
+
+        try:
+            llm_categorizer.llm_cfg.LLM_API_KEY = "test-key"
+            llm_categorizer.call_openrouter = fake_call
+            output = StringIO()
+            with redirect_stdout(output):
+                llm_categorizer.suggest_clusters(
+                    [
+                        {"user": "joao", "routines": [{"code": "MATA010", "description": "Pedido", "permissions": ["Visualizar"]}]},
+                        {"user": "maria", "routines": [{"code": "FINA050", "description": "Bordero", "permissions": ["Visualizar"]}]},
+                    ],
+                    min_users=1,
+                )
+        finally:
+            llm_categorizer.call_openrouter = original_call_openrouter
+            llm_categorizer.llm_cfg.LLM_API_KEY = original_api_key
+
+        text = output.getvalue()
+        self.assertIn("usuarios | 2 rotinas unicas | >= 1 usuarios: 2 | catalogo enviado: 2", text)
+
     def test_try_llm_clustering_reports_reason_before_jaccard_when_no_valid_clusters_survive(self):
         reports = [
             {

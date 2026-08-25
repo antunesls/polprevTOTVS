@@ -386,7 +386,7 @@ def _expand_prefix_codes(result, prefix_groups):
         cluster["routines"] = expanded
 
 
-def suggest_clusters(users_data):
+def suggest_clusters(users_data, min_users=None):
     G = C["green"]; CY = C["cyan"]; Y = C["yellow"]; R = C["reset"]; D = C["dim"]; RD = C["red"]
 
     if not llm_cfg.LLM_API_KEY:
@@ -406,7 +406,8 @@ def suggest_clusters(users_data):
             code = routine_code(r)
             if code:
                 routines_user_count[code] = routines_user_count.get(code, 0) + 1
-    min_users = llm_cfg.LLM_MIN_ROUTINE_USERS
+    if min_users is None:
+        min_users = llm_cfg.LLM_MIN_ROUTINE_USERS
     filtered_routine_count = sum(1 for c in routines_user_count.values() if c >= min_users)
 
     response_text = None

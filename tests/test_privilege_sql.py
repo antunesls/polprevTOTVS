@@ -336,5 +336,45 @@ class NegationGroupTest(unittest.TestCase):
         self.assertIn("'*'", sql)
 
 
+class HybridFeatureResolutionTest(unittest.TestCase):
+    def _reports(self, features, description):
+        return [
+            {
+                "user": "joao",
+                "user_id": "000001",
+                "user_depto": "FINANCEIRO",
+                "user_name": "Joao",
+                "routines_summary": [
+                    {"routine": "FINA750", "description": description, "features": features}
+                ],
+            }
+        ]
+
+    def test_tier2_features_resolve_from_menu_reports(self):
+        menu = self._reports(
+            {"Visualizar": {"access": "PERMITIDO", "access_raw": "1", "menu_oper": 2, "menu_def": "MENU750"}},
+            "Funcoes Contas a Pagar",
+        )
+        telemetry = self._reports(
+            {"": {"access_raw": "1", "menu_oper": 0, "menu_def": ""}},
+            "Desc Telemetria",
+        )
+        generator = FakeOrganizationalPrivilegeGenerator(telemetry, SCHEMA, "TESTE", None, grouping_reports=menu)
+        generator.tier1_routines = set()
+        generator.tier2_routines = {"FINANCEIRO": {"FINA750"}}
+        generator.tier2_members = {"FINANCEIRO": ["joao"]}
+        generator.tier3_routines = {}
+        generator.tier4_routines = {}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch("src.organizational_privileges.OUTPUT_DIR", tmpdir):
+                generator._generate_sql()
+            sql = Path(tmpdir, "TESTE_organizacional.sql").read_text(encoding="utf-8")
+
+        self.assertIn("MENU750", sql)
+        self.assertIn("Funcoes Contas a Pagar", sql)
+        self.assertNotIn("Desc Telemetria", sql)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -588,11 +588,11 @@ class LoadRoutineLinkedUsersTest(unittest.TestCase):
 
         result = load_routine_linked_users(conn)
 
-        self.assertEqual(result["MATA010"], {"JOAO"})
-        self.assertEqual(result["MATA020"], {"MARIA"})
+        self.assertEqual(result["MATA010"], {"joao"})
+        self.assertEqual(result["MATA020"], {"maria"})
         conn.close()
 
-    def test_normalizes_login_to_uppercase(self):
+    def test_normalizes_login_to_lowercase(self):
         import sqlite3
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
@@ -603,11 +603,11 @@ class LoadRoutineLinkedUsersTest(unittest.TestCase):
         conn.execute("CREATE TABLE SYS_RULES_USR_RULES ([USER_ID] TEXT,[USR_RL_ID] TEXT)")
         conn.execute("INSERT INTO SYS_RULES_USR_RULES VALUES ('U1','1')")
         conn.execute("CREATE TABLE SYS_USR ([USR_ID] TEXT,[USR_CODIGO] TEXT)")
-        conn.execute("INSERT INTO SYS_USR VALUES ('U1','abreuf')")
+        conn.execute("INSERT INTO SYS_USR VALUES ('U1','ABREUF')")
 
         result = load_routine_linked_users(conn)
 
-        self.assertEqual(result["MATA010"], {"ABREUF"})
+        self.assertEqual(result["MATA010"], {"abreuf"})
         conn.close()
 
     def test_user_without_link_is_not_covered(self):
@@ -615,8 +615,8 @@ class LoadRoutineLinkedUsersTest(unittest.TestCase):
 
         result = load_routine_linked_users(conn)
 
-        self.assertNotIn("PEDRO", result.get("MATA010", set()))
-        self.assertNotIn("PEDRO", result.get("MATA020", set()))
+        self.assertNotIn("pedro", result.get("MATA010", set()))
+        self.assertNotIn("pedro", result.get("MATA020", set()))
         conn.close()
 
     def test_returns_empty_when_tables_missing(self):
@@ -968,7 +968,7 @@ class NormalizeTier3TelemetryFilterTest(unittest.TestCase):
 
     def test_user_with_telemetry_for_one_routine_is_included(self):
         metrics = {
-            "WMS010": {"JOAO": {"calls": 3}},
+            "WMS010": {"joao": {"calls": 3}},
             "WMS020": {},
             "WMS030": {},
         }
@@ -992,7 +992,7 @@ class NormalizeTier3TelemetryFilterTest(unittest.TestCase):
 
     def test_user_with_telemetry_in_other_user_but_not_self_is_excluded(self):
         metrics = {
-            "WMS010": {"MARIA": {"calls": 5}},
+            "WMS010": {"maria": {"calls": 5}},
             "WMS020": {},
             "WMS030": {},
         }

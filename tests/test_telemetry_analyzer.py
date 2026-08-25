@@ -15,11 +15,11 @@ from src.telemetry_analyzer import (
 class _FakeMapper:
     def __init__(self, users, descriptions=None):
         self.users = users
-        self._users = {str(u["login"]).strip().upper(): u for u in users}
+        self._users = {str(u["login"]).strip().lower(): u for u in users}
         self._descriptions = descriptions or {}
 
     def find_user(self, login):
-        return self._users.get(str(login or "").strip().upper())
+        return self._users.get(str(login or "").strip().lower())
 
     def list_non_blocked_users(self):
         return list(self.users)
@@ -47,8 +47,8 @@ protheus_routine_user_calls_total{branch="01",company="01",environment="OFICIAL"
             metrics = load_prometheus_metrics(str(metrics_path))
 
         self.assertEqual(metrics["routine_totals"]["MATA103"]["calls"], 12)
-        self.assertEqual(metrics["routine_users"]["MATA103"]["JOAO"]["calls"], 5)
-        self.assertEqual(metrics["routine_users"]["MATA103"]["MARIA"]["user_name"], "Maria Souza")
+        self.assertEqual(metrics["routine_users"]["MATA103"]["joao"]["calls"], 5)
+        self.assertEqual(metrics["routine_users"]["MATA103"]["maria"]["user_name"], "Maria Souza")
 
     def test_analyzes_usage_against_effective_user_access(self):
         content = """
@@ -88,10 +88,10 @@ protheus_routine_user_calls_total{module="COM",routine="MATA999()",user="MARIA",
 
         self.assertEqual(result["summary"]["routines_used"], 2)
         self.assertEqual(result["top_routines"][0]["routine"], "MATA103")
-        self.assertEqual(result["top_users_by_routine"]["MATA103"][0]["user"], "JOAO")
+        self.assertEqual(result["top_users_by_routine"]["MATA103"][0]["user"], "joao")
         self.assertEqual(result["unused_allowed_routines"][0]["routine"], "MATA010")
         self.assertEqual(result["used_without_effective_access"][0]["routine"], "MATA999")
-        self.assertEqual(result["used_without_effective_access"][0]["user"], "MARIA")
+        self.assertEqual(result["used_without_effective_access"][0]["user"], "maria")
         self.assertEqual(saved["summary"], result["summary"])
 
     def test_filters_reports_by_telemetry_before_rule_generation(self):
@@ -159,13 +159,13 @@ class BuildReportsFromTelemetryTest(unittest.TestCase):
         reports, summary = build_reports_from_telemetry(self._metrics(), self._mapper())
 
         by_user = {rep["user"]: rep for rep in reports}
-        self.assertEqual(set(by_user), {"JOAO", "MARIA"})
-        self.assertEqual([i["routine"] for i in by_user["JOAO"]["routines_summary"]], ["MATA103"])
-        self.assertEqual([i["routine"] for i in by_user["MARIA"]["routines_summary"]], ["FINA050"])
-        self.assertEqual(by_user["JOAO"]["user_id"], "1")
-        self.assertEqual(by_user["JOAO"]["user_depto"], "COMERCIAL")
-        self.assertEqual(by_user["JOAO"]["user_name"], "Joao Silva")
-        self.assertEqual(by_user["JOAO"]["total_routines"], 1)
+        self.assertEqual(set(by_user), {"joao", "maria"})
+        self.assertEqual([i["routine"] for i in by_user["joao"]["routines_summary"]], ["MATA103"])
+        self.assertEqual([i["routine"] for i in by_user["maria"]["routines_summary"]], ["FINA050"])
+        self.assertEqual(by_user["joao"]["user_id"], "1")
+        self.assertEqual(by_user["joao"]["user_depto"], "COMERCIAL")
+        self.assertEqual(by_user["joao"]["user_name"], "Joao Silva")
+        self.assertEqual(by_user["joao"]["total_routines"], 1)
         self.assertEqual(summary["users_with_usage"], 2)
 
     def test_report_mirrors_full_report_contract(self):
@@ -236,10 +236,10 @@ class BuildReportsFromTelemetryTest(unittest.TestCase):
         reports, summary = build_reports_from_telemetry(metrics, self._mapper())
 
         users = [rep["user"] for rep in reports]
-        self.assertNotIn("PEDRO", users)
-        self.assertNotIn("FANTASMA", users)
+        self.assertNotIn("pedro", users)
+        self.assertNotIn("fantasma", users)
         self.assertEqual(summary["users_skipped_no_usage"], 1)
-        self.assertEqual(summary["unknown_logins"], ["FANTASMA"])
+        self.assertEqual(summary["unknown_logins"], ["fantasma"])
 
     def test_respects_min_calls_per_user(self):
         reports, summary = build_reports_from_telemetry(
@@ -247,15 +247,15 @@ class BuildReportsFromTelemetryTest(unittest.TestCase):
         )
 
         users = [rep["user"] for rep in reports]
-        self.assertIn("JOAO", users)
-        self.assertNotIn("MARIA", users)
+        self.assertIn("joao", users)
+        self.assertNotIn("maria", users)
 
     def test_limits_to_requested_logins(self):
         reports, summary = build_reports_from_telemetry(
             self._metrics(), self._mapper(), logins=["maria"]
         )
 
-        self.assertEqual([rep["user"] for rep in reports], ["MARIA"])
+        self.assertEqual([rep["user"] for rep in reports], ["maria"])
         self.assertEqual(summary["users_with_usage"], 1)
 
     def test_progress_callback_is_invoked(self):
@@ -265,7 +265,7 @@ class BuildReportsFromTelemetryTest(unittest.TestCase):
             self._metrics(), self._mapper(), progress=lambda index, total, login: calls.append(login)
         )
 
-        self.assertEqual(calls, ["JOAO", "MARIA", "PEDRO"])
+        self.assertEqual(calls, ["joao", "maria", "pedro"])
 
 
 if __name__ == "__main__":

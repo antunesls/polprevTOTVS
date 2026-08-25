@@ -188,7 +188,7 @@ class OrganizationalDashboardFlowTest(unittest.TestCase):
                 return next(rep for rep in reports if rep["user"] == login)
 
         class FakeGen:
-            def __init__(self, all_reports, schema, empresa_name, conn):
+            def __init__(self, all_reports, schema, empresa_name, conn, grouping_reports=None, routine_user_metrics=None):
                 self.reports = all_reports
                 self.tier1_routines = {"MATA010"}
                 self.tier2_routines = {"COMERCIAL": {"MATA010"}}

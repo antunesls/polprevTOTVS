@@ -82,7 +82,7 @@ def build_equivalent_profile_groups(reports, tier1_common, tier2_routines_map, m
         if len(users) < min_users:
             continue
         if routine_user_metrics:
-            routine_codes = [routine_code(item) if isinstance(item, dict) else routine_code({"code": str(item)}) for item in routines]
+            routine_codes = [code for code, _permissions in signature]
             users = [u for u in users if _user_has_any_telemetry(u, routine_codes, routine_user_metrics)]
             if len(users) < min_users:
                 continue
@@ -371,24 +371,28 @@ def _is_department_based(item, normalized_name, department_labels):
 def _user_has_any_telemetry(login, routines, routine_user_metrics):
     if routine_user_metrics is None:
         return True
-    login_upper = str(login or "").strip().upper()
+    login_norm = str(login or "").strip().lower()
     for routine_code_value in routines:
         routine_key = str(routine_code_value or "").strip().upper()
         users_for_routine = routine_user_metrics.get(routine_key, {})
-        user_info = users_for_routine.get(login_upper, {})
+        user_info = users_for_routine.get(login_norm, {})
         calls = user_info.get("calls", 0) if isinstance(user_info, dict) else 0
         if calls > 0:
             return True
     return False
 
 
-def normalize_tier3_sets(raw_sets, reports, routine_user_metrics=None):
-    user_routines = _routine_sets_by_user(reports)
-    user_permissions = _routine_permissions_by_user(reports)
+def normalize_tier3_sets(raw_sets, reports, routine_user_metrics=None, coverage_reports=None):
+    coverage = coverage_reports if coverage_reports is not None else reports
+    user_routines = _routine_sets_by_user(coverage)
+    user_permissions = _routine_permissions_by_user(coverage)
     department_labels = _department_labels(reports)
     valid_routines = set()
-    for routines in user_routines.values():
-        valid_routines.update(routines)
+    for rep in (reports or []):
+        for r in rep.get("routines_summary", []):
+            code = routine_code(r.get("routine"))
+            if code:
+                valid_routines.add(code)
 
     normalized = []
     for item in raw_sets or []:
@@ -695,7 +699,7 @@ def load_routine_linked_users(conn):
     user_id_to_login = {}
     if usr_pk and usr_login:
         for row in usr_rows:
-            user_id_to_login[str(row.get(usr_pk, "")).strip()] = str(row.get(usr_login, "")).strip().upper()
+            user_id_to_login[str(row.get(usr_pk, "")).strip()] = str(row.get(usr_login, "")).strip().lower()
 
     rule_linked_logins = defaultdict(set)
 

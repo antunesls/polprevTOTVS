@@ -72,14 +72,31 @@ def _load_routine_user_metrics():
         return None
 
 
+def _used_routines_by_dept(reports):
+    by_dept = defaultdict(set)
+    for rep in reports or []:
+        dept = rep.get("user_depto", "").strip() or "SEM_DEPARTAMENTO"
+        for r in rep.get("routines_summary", []):
+            code = routine_code(r.get("routine"))
+            if code:
+                by_dept[dept].add(code)
+    return {dept: set(codes) for dept, codes in by_dept.items()}
+
+
 class OrganizationalPrivilegeGenerator:
-    def __init__(self, all_reports, schema, empresa_name, conn):
+    def __init__(self, all_reports, schema, empresa_name, conn, grouping_reports=None, routine_user_metrics=None):
         self.reports = apply_department_canonicalization(all_reports)
         self.schema = schema
         self.empresa_name = empresa_name
         self.conn = conn
         self._resolved_cols = {}
-        self._routine_user_metrics = _load_routine_user_metrics()
+        self._hybrid_grouping = grouping_reports is not None
+        self.grouping_reports = (
+            apply_department_canonicalization(grouping_reports) if grouping_reports else self.reports
+        )
+        self._routine_user_metrics = (
+            routine_user_metrics if routine_user_metrics is not None else _load_routine_user_metrics()
+        )
         self._existing_rules = load_existing_rules(self.conn) or {}
         self._routine_linked_users = load_routine_linked_users(self.conn) if self.conn else {}
 
@@ -87,6 +104,7 @@ class OrganizationalPrivilegeGenerator:
         self.tier2_routines = {}
         self.tier3_routines = {}
         self.tier4_routines = {}
+        self.tier2_members = {}
 
         self.new_rule_id = None
         self._total_features = 0
@@ -214,8 +232,9 @@ class OrganizationalPrivilegeGenerator:
     def _compute_tier2(self):
         G = C["green"]; R = C["reset"]; D = C["dim"]; Y = C["yellow"]; B = C["bold"]
 
+        grouping = self.grouping_reports
         dept_users = defaultdict(list)
-        for rep in self.reports:
+        for rep in grouping:
             dept = rep.get("user_depto", "").strip()
             if not dept:
                 dept = "SEM_DEPARTAMENTO"
@@ -223,7 +242,14 @@ class OrganizationalPrivilegeGenerator:
 
         print(f"  Departamentos encontrados: {G}{len(dept_users)}{R}")
         min_users = cfg.department_min_users()
-        common_by_dept = build_department_common_routines(self.reports, min_users=min_users)
+        common_by_dept = build_department_common_routines(grouping, min_users=min_users)
+
+        used_by_dept = _used_routines_by_dept(self.reports) if self._hybrid_grouping else {}
+        used_by_user = (
+            {rep["user"]: self._user_routine_set(rep) for rep in self.reports}
+            if self._hybrid_grouping
+            else {}
+        )
 
         for dept, reps in sorted(dept_users.items()):
             if len(reps) < min_users:
@@ -231,12 +257,21 @@ class OrganizationalPrivilegeGenerator:
                 continue
 
             common = common_by_dept.get(dept, set())
+            if self._hybrid_grouping:
+                common = common & used_by_dept.get(dept, set())
 
             if common:
                 self.tier2_routines[dept] = common
-                users_list = [r["user"] for r in reps]
-                print(f"  {G}{dept}{R}: {len(reps)} usuarios, {len(common)} rotinas comuns")
-                print(f"    {D}Usuarios: {', '.join(users_list[:5])}{'...' if len(users_list) > 5 else ''}{R}")
+                members = []
+                for rep in reps:
+                    user = rep["user"]
+                    if self._hybrid_grouping:
+                        if not (used_by_user.get(user, set()) & common):
+                            continue
+                    members.append(user)
+                self.tier2_members[dept] = members
+                print(f"  {G}{dept}{R}: {len(reps)} usuarios, {len(common)} rotinas comuns ({len(members)} vinculados)")
+                print(f"    {D}Usuarios: {', '.join(members[:5])}{'...' if len(members) > 5 else ''}{R}")
             else:
                 print(f"  {Y}{dept}{R}: {len(reps)} usuarios, {D}sem rotinas comuns{R}")
 
@@ -275,8 +310,10 @@ class OrganizationalPrivilegeGenerator:
                 "routines": routines,
             })
 
+        from src.config import LLM_MIN_ROUTINE_USERS, LLM_MIN_ROUTINE_USERS_TELEMETRY
         from src.llm_categorizer import suggest_clusters
-        llm_result = suggest_clusters(users_data)
+        min_users = LLM_MIN_ROUTINE_USERS_TELEMETRY if self._routine_user_metrics else LLM_MIN_ROUTINE_USERS
+        llm_result = suggest_clusters(users_data, min_users=min_users)
 
         if not llm_result or not llm_result.get("clusters"):
             return None
@@ -284,7 +321,12 @@ class OrganizationalPrivilegeGenerator:
         raw_clusters = llm_result.get("clusters", [])
         print(f"  {D}LLM retornou {len(raw_clusters)} conjuntos brutos{R}")
 
-        clusters = normalize_tier3_sets(raw_clusters, self.reports, routine_user_metrics=self._routine_user_metrics)
+        clusters = normalize_tier3_sets(
+            raw_clusters,
+            self.reports,
+            routine_user_metrics=self._routine_user_metrics,
+            coverage_reports=self.grouping_reports if self._hybrid_grouping else None,
+        )
         if self._routine_user_metrics:
             total_assigned = sum(len(c.get("users", [])) for c in clusters)
             print(f"  {D}Telemetria por usuario ativa: {len(self._routine_user_metrics)} rotinas com dados de uso{R}")
@@ -685,7 +727,7 @@ class OrganizationalPrivilegeGenerator:
             # Poda de cobertura: rotina ja concedida por regra a qual o usuario
             # esta vinculado (direta ou por grupo) nao gera privilegio exclusivo.
             if self._routine_linked_users:
-                covered_linked = {rt for rt in exclusive if str(user).strip().upper() in self._routine_linked_users.get(rt, set())}
+                covered_linked = {rt for rt in exclusive if str(user).strip().lower() in self._routine_linked_users.get(rt, set())}
                 if covered_linked:
                     pruned_covered += len(covered_linked)
                     exclusive -= covered_linked
@@ -1026,18 +1068,27 @@ class OrganizationalPrivilegeGenerator:
             ["USR_RL_ID", "RUL_ID", "URR_RUL_ID", "RUR_RUL_ID"])
 
         login_to_user_id = {
-            rep["user"]: str(rep.get("user_id") or rep["user"]).strip() or rep["user"]
+            str(rep["user"]).strip().lower(): str(rep.get("user_id") or rep["user"]).strip() or rep["user"]
             for rep in self.reports
             if rep.get("user")
         }
-        all_users = sorted(set(login_to_user_id.values()))
+        if self._hybrid_grouping:
+            for rep in self.grouping_reports:
+                user_key = str(rep["user"]).strip().lower()
+                if user_key and user_key not in login_to_user_id:
+                    login_to_user_id[user_key] = str(rep.get("user_id") or rep["user"]).strip() or rep["user"]
+        all_users = sorted(set(
+            str(rep.get("user_id") or rep["user"]).strip() or rep["user"]
+            for rep in self.reports
+            if rep.get("user")
+        ))
 
         dept_users = {}
         for rep in self.reports:
             dept = rep.get("user_depto", "").strip()
             if not dept:
                 dept = "SEM_DEPARTAMENTO"
-            dept_users.setdefault(dept, []).append(login_to_user_id.get(rep["user"], rep["user"]))
+            dept_users.setdefault(dept, []).append(login_to_user_id.get(str(rep["user"]).strip().lower(), rep["user"]))
 
         bindings = []
 
@@ -1083,7 +1134,12 @@ class OrganizationalPrivilegeGenerator:
                 self._append_rule(lines, rule_name,
                     f"Privilegio departamento - {dept}",
                     rules_pk, rules_name, rules_type, rules_desc)
-                bindings.append((self.new_rule_id, dept_users.get(dept, []), rule_name))
+                dept_members = self.tier2_members.get(dept)
+                if dept_members is None:
+                    dept_members = dept_users.get(dept, [])
+                else:
+                    dept_members = [login_to_user_id.get(str(m).strip().lower(), m) for m in dept_members]
+                bindings.append((self.new_rule_id, dept_members, rule_name))
                 for routine in sorted(routines):
                     self._append_features(lines, routine,
                         fet_pk, fet_rul, fet_func, fet_feat, fet_access, fet_menuoper, fet_menudef,
@@ -1109,7 +1165,7 @@ class OrganizationalPrivilegeGenerator:
                     self._append_rule(lines, group_name,
                         f"Conjunto cross-departamento - {group_name}",
                         rules_pk, rules_name, rules_type, rules_desc)
-                    bindings.append((self.new_rule_id, [login_to_user_id.get(user, user) for user in sorted(info["members"])], group_name))
+                    bindings.append((self.new_rule_id, [login_to_user_id.get(str(user).strip().lower(), user) for user in sorted(info["members"])], group_name))
                 if not reused:
                     for routine in sorted(info["routines"], key=lambda item: routine_code(item)):
                         self._append_features(lines, routine,
@@ -1131,7 +1187,7 @@ class OrganizationalPrivilegeGenerator:
                 self._append_rule(lines, rule_name,
                     f"Privilegio exclusivo - {user}",
                     rules_pk, rules_name, rules_type, rules_desc)
-                bindings.append((self.new_rule_id, [login_to_user_id.get(user, user)], rule_name))
+                bindings.append((self.new_rule_id, [login_to_user_id.get(str(user).strip().lower(), user)], rule_name))
                 for routine in sorted(routines):
                     self._append_features(lines, routine,
                         fet_pk, fet_rul, fet_func, fet_feat, fet_access, fet_menuoper, fet_menudef,
@@ -1214,14 +1270,18 @@ class OrganizationalPrivilegeGenerator:
         routine_name = routine_code(routine_name)
         features = None
         description = ""
-        for rep in self.reports:
-            for r in rep.get("routines_summary", []):
-                if r.get("routine") == routine_name:
-                    feats = r.get("features", {})
-                    description = r.get("description", "")
-                    if feats:
-                        features = feats
-                        break
+        search_sets = [self.grouping_reports, self.reports] if self._hybrid_grouping else [self.reports]
+        for reports_source in search_sets:
+            for rep in reports_source:
+                for r in rep.get("routines_summary", []):
+                    if r.get("routine") == routine_name:
+                        feats = r.get("features", {})
+                        description = r.get("description", "")
+                        if feats:
+                            features = feats
+                            break
+                if features:
+                    break
             if features:
                 break
 

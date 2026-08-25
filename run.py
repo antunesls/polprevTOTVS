@@ -7,6 +7,7 @@ import threading
 import json
 import atexit
 import fnmatch
+import glob
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -202,10 +203,31 @@ def run_clean_privileges():
     info(f"  2. Execute {cfg.EMPRESA_NAME}_organizacional.sql")
 
 
+def _latest_output_file(patterns):
+    candidates = []
+    for pattern in patterns:
+        for path in glob.glob(os.path.join(OUTPUT_DIR, pattern)):
+            if os.path.isfile(path):
+                candidates.append(path)
+    if not candidates:
+        return None
+    return max(candidates, key=os.path.getmtime)
+
+
+def _default_telemetry_metrics_path():
+    latest = _latest_output_file(["telemetria_*.json", "metrics_*.json"])
+    return latest or os.path.join(OUTPUT_DIR, "metrics.json")
+
+
+def _default_telemetry_export_path():
+    latest = _latest_output_file(["JSON_*.json"])
+    return latest or os.path.join(OUTPUT_DIR, "export.json")
+
+
 def run_telemetry_analysis():
     section("ANALISE DE TELEMETRIA")
-    default_metrics = os.path.join(OUTPUT_DIR, "metrics.json")
-    default_export = os.path.join(OUTPUT_DIR, "export.json")
+    default_metrics = _default_telemetry_metrics_path()
+    default_export = _default_telemetry_export_path()
 
     metrics_path = input(f"  Arquivo de telemetria [{default_metrics}]: ").strip() or default_metrics
     export_path = input(f"  Arquivo de usuarios/acessos [{default_export}]: ").strip() or default_export
@@ -232,12 +254,23 @@ def run_telemetry_analysis():
         info(f"Rotinas usadas: {result['summary']['routines_used']}")
         info(f"Candidatas a descarte: {result['summary']['unused_allowed_routines']}")
         info(f"Uso sem acesso efetivo: {result['summary']['used_without_effective_access']}")
+
+        stats = result.get("statistics", {}) or {}
+        global_stats = stats.get("global", {}) or {}
+        by_department = stats.get("by_department", []) or []
+        by_user = stats.get("by_user", []) or []
+        concentration_users = stats.get("concentration_users", {}) or {}
+
+        info(f"Total de chamadas: {global_stats.get('total_calls', 0)} | Usuarios ativos: {global_stats.get('distinct_users', 0)}")
+        if by_department:
+            top_dept = by_department[0]
+            info(f"Departamento com maior uso: {top_dept.get('depto')} ({top_dept.get('calls', 0)} chamadas)")
+        if by_user:
+            top_user = by_user[0]
+            info(f"Usuario com maior uso: {top_user.get('user')} ({top_user.get('total_calls', 0)} chamadas, perfil {top_user.get('profile', 'medio')})")
+        info(f"Concentracao de uso entre usuarios (Gini): {concentration_users.get('gini', 0)}")
     except Exception as e:
         fail(str(e))
-
-
-def _default_telemetry_metrics_path():
-    return os.path.join(OUTPUT_DIR, "metrics.json")
 
 
 _cached_routine_user_metrics = None
@@ -258,6 +291,11 @@ def _load_routine_user_metrics():
     except Exception:
         _cached_routine_user_metrics = False
         return None
+
+
+def _llm_min_routine_users():
+    from src.config import LLM_MIN_ROUTINE_USERS, LLM_MIN_ROUTINE_USERS_TELEMETRY
+    return LLM_MIN_ROUTINE_USERS_TELEMETRY if _load_routine_user_metrics() else LLM_MIN_ROUTINE_USERS
 
 
 def _apply_telemetry_filter_for_rules(reports, min_calls=1, metrics=None):
@@ -828,7 +866,7 @@ def wizard_org_analysis():
 def _filter_ignored_group_users(reports):
     ignored_ids = {str(g).strip() for g in cfg.IGNORED_USER_GROUP_IDS if str(g).strip()}
     ignored_user_ids = {str(u).strip() for u in cfg.IGNORED_USER_IDS if str(u).strip()}
-    ignored_logins = {str(l).strip().upper() for l in cfg.IGNORED_USER_LOGINS if str(l).strip()}
+    ignored_logins = {str(l).strip().lower() for l in cfg.IGNORED_USER_LOGINS if str(l).strip()}
 
     filtered = []
     removed = []
@@ -840,7 +878,7 @@ def _filter_ignored_group_users(reports):
         if str(rep.get("user_id", "")).strip() in ignored_user_ids:
             removed.append(rep.get("user", "?"))
             continue
-        if str(rep.get("user", "")).strip().upper() in ignored_logins:
+        if str(rep.get("user", "")).strip().lower() in ignored_logins:
             removed.append(rep.get("user", "?"))
             continue
         filtered.append(rep)
@@ -941,7 +979,7 @@ def _run_org_analysis_with_reports(all_reports):
         users_data.append({"user": rep["user"], "routines": routines})
     if cfg.LLM_API_KEY:
         from src.llm_categorizer import suggest_clusters
-        llm_result = suggest_clusters(users_data)
+        llm_result = suggest_clusters(users_data, min_users=_llm_min_routine_users())
         if llm_result and llm_result.get("clusters"):
             tier3_clusters.extend(normalize_tier3_sets(llm_result.get("clusters", []), all_reports, routine_user_metrics=_load_routine_user_metrics()))
         else:
@@ -1063,11 +1101,11 @@ def _generate_org_dashboards(all_reports, tier1_routines, tier2_data, tier3_clus
             existing_links = {}
 
     if existing_links:
-        active_logins = {str(rep.get("user", "")).strip() for rep in all_reports or []}
+        active_logins = {str(rep.get("user", "")).strip().lower() for rep in all_reports or []}
         for link_info in existing_links.values():
             link_info["linked_users"] = [
                 user_info for user_info in link_info.get("linked_users", [])
-                if str(user_info.get("login", "")).strip() in active_logins
+                if str(user_info.get("login", "")).strip().lower() in active_logins
             ]
 
     tier4_map = {}
@@ -1589,7 +1627,7 @@ def _build_telemetry_reports(mapper, conn, login=None, metrics_path=None, progre
     reports, summary = build_reports_from_telemetry(
         metrics, mapper, existing_rules=existing_rules, logins=logins, progress=progress
     )
-    return reports, summary, resolved_path
+    return reports, summary, resolved_path, metrics.get("routine_users", {})
 
 
 def _print_telemetry_summary(summary, metrics_path):
@@ -1670,7 +1708,7 @@ def run_mapping(login, telemetry_source=False, metrics_path=None):
 
             report_for_sql = None
             if telemetry_source:
-                reports, telemetry_summary, resolved_path = _build_telemetry_reports(mapper, conn, login=login, metrics_path=metrics_path)
+                reports, telemetry_summary, resolved_path, _ = _build_telemetry_reports(mapper, conn, login=login, metrics_path=metrics_path)
                 _print_telemetry_summary(telemetry_summary, resolved_path)
                 if not reports:
                     print()
@@ -1919,7 +1957,7 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
                     if index == 1 or index == total or index % 25 == 0:
                         info(f"Analisando telemetria {index}/{total}: {login}")
 
-                telemetry_reports, telemetry_summary, resolved_path = _build_telemetry_reports(mapper, conn, metrics_path=metrics_path, progress=_progress)
+                telemetry_reports, telemetry_summary, resolved_path, _ = _build_telemetry_reports(mapper, conn, metrics_path=metrics_path, progress=_progress)
                 _print_telemetry_summary(telemetry_summary, resolved_path)
                 if not telemetry_reports:
                     warn("Nenhum usuario com uso registrado na telemetria. Abortando.")
@@ -2861,7 +2899,7 @@ def run_llm_preview():
                 })
 
             print(f"\n  {C['cyan']}[LLM]{C['reset']} Enviando {len(users_data)} usuarios para analise...")
-            llm_result = suggest_clusters(users_data)
+            llm_result = suggest_clusters(users_data, min_users=_llm_min_routine_users())
 
             if not llm_result or not llm_result.get("clusters"):
                 warn("LLM nao retornou conjuntos funcionais validos. Use opcao 2 para modo manual (Jaccard).")
@@ -3027,6 +3065,7 @@ def _load_reports_from_files():
     if not os.path.isdir(output_dir):
         return []
     reports = []
+    best_by_user = {}
     for fname in sorted(os.listdir(output_dir)):
         if not fname.endswith('_access.json'):
             continue
@@ -3036,9 +3075,17 @@ def _load_reports_from_files():
                 rep = json.load(f)
             if 'user' not in rep or 'routines_summary' not in rep:
                 continue
-            reports.append(rep)
+            user_key = str(rep.get('user') or '').strip().lower()
+            if not user_key:
+                continue
+            rep['user'] = user_key
+            mtime = os.path.getmtime(fpath)
+            current = best_by_user.get(user_key)
+            if current is None or mtime > current[0]:
+                best_by_user[user_key] = (mtime, rep)
         except Exception:
             continue
+    reports = [rep for _, rep in best_by_user.values()]
     return reports
 
 
@@ -3274,7 +3321,7 @@ def run_organizational_analysis():
 
     if cfg.LLM_API_KEY:
         from src.llm_categorizer import suggest_clusters
-        llm_result = suggest_clusters(users_data)
+        llm_result = suggest_clusters(users_data, min_users=_llm_min_routine_users())
         if llm_result and llm_result.get("clusters"):
             tier3_clusters.extend(normalize_tier3_sets(llm_result.get("clusters", []), all_reports, routine_user_metrics=_load_routine_user_metrics()))
         else:
@@ -3450,6 +3497,8 @@ def run_batch_organizational(choice, gen_report_priv=False, telemetry_source=Fal
             all_reports = []
             fail_count = 0
             menu_reports = None
+            grouping_reports = None
+            telemetry_routine_users = None
 
             if telemetry_source:
                 def _progress(index, prog_total, login):
@@ -3457,7 +3506,7 @@ def run_batch_organizational(choice, gen_report_priv=False, telemetry_source=Fal
                         print(f"\r  {C['cyan']}[{index}/{prog_total}]{C['reset']} {login}", end="", flush=True)
 
                 try:
-                    telemetry_reports, telemetry_summary, resolved_path = _build_telemetry_reports(
+                    telemetry_reports, telemetry_summary, resolved_path, telemetry_routine_users = _build_telemetry_reports(
                         mapper, conn, metrics_path=metrics_path, progress=_progress
                     )
                 except Exception as e:
@@ -3472,6 +3521,10 @@ def run_batch_organizational(choice, gen_report_priv=False, telemetry_source=Fal
                 print(f"  {C['yellow']}[MENUS]{C['reset']} Mapeando menus para catalogo de relatorios...")
                 menu_reports = _map_all_menu_reports(mapper, conn, progress=_progress)
                 report_codes = _menu_report_codes(menu_reports)
+
+                if cfg.TELEMETRY_MENU_GROUPING:
+                    grouping_reports = _filter_ignored_group_users(menu_reports)
+                    print(f"  {C['yellow']}[HIBRIDO]{C['reset']} Tier 2/3 verificados pelo menu; telemetria define as rotinas.")
 
                 tier_reports, removed_reports = _extract_report_routines_for_tiers(telemetry_reports, report_routine_codes=report_codes)
                 if removed_reports:
@@ -3548,9 +3601,21 @@ def run_batch_organizational(choice, gen_report_priv=False, telemetry_source=Fal
             print(f"\n  {C['cyan']}{chr(0x2502)}{C['reset']} {C['bold']}Analisando camadas organizacionais...{C['reset']}")
 
             if _saved_llm_clusters is not None:
-                _saved_llm_clusters = normalize_tier3_sets(_saved_llm_clusters, all_reports, routine_user_metrics=_load_routine_user_metrics())
+                _saved_llm_clusters = normalize_tier3_sets(
+                    _saved_llm_clusters,
+                    all_reports,
+                    routine_user_metrics=telemetry_routine_users if telemetry_source else _load_routine_user_metrics(),
+                    coverage_reports=grouping_reports if telemetry_source else None,
+                )
 
-            gen = OrganizationalPrivilegeGenerator(all_reports, schema, cfg.EMPRESA_NAME, conn)
+            gen = OrganizationalPrivilegeGenerator(
+                all_reports,
+                schema,
+                cfg.EMPRESA_NAME,
+                conn,
+                grouping_reports=grouping_reports if telemetry_source else None,
+                routine_user_metrics=telemetry_routine_users if telemetry_source else None,
+            )
             gen.generate_interactive(llm_clusters=_saved_llm_clusters)
             _generate_org_dashboards(
                 all_reports,
