@@ -14,6 +14,7 @@ from src.sql_utils import (
     transaction_begin,
     transaction_end,
 )
+from src.diagnostics import report_failure
 
 
 REPORTS_FOLDER_TOKEN = "relat"
@@ -180,7 +181,11 @@ class ReportPrivilegeGenerator:
                 cursor = self.conn.cursor()
                 cursor.execute(f"SELECT {rules_pk}, {rules_name} FROM SYS_RULES")
                 rows = [dict(zip([col[0] for col in cursor.description], row)) for row in cursor.fetchall()]
-            except Exception:
+            except Exception as exc:
+                report_failure(
+                    "Nao foi possivel ler as regras existentes de SYS_RULES", exc,
+                    "regras REL_<modulo> ja existentes serao criadas de novo em vez de atualizadas",
+                )
                 return {}
         result = {}
         for row in rows:

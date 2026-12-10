@@ -161,7 +161,8 @@ def _sync_organizational_privileges_config():
         org_priv.CLUSTER_SIMILARITY_THRESHOLD = CLUSTER_SIMILARITY_THRESHOLD
         org_priv.MIN_CLUSTER_SIZE = MIN_CLUSTER_SIZE
         org_priv.TIER3_MAJORITY_DEPT_RATIO = TIER3_MAJORITY_DEPT_RATIO
-    except Exception:
+    except ImportError:
+        # Durante a importacao inicial o modulo ainda nao existe; ele le os valores ao carregar.
         pass
 
 

@@ -1,6 +1,7 @@
 from src.database import get_connection, fetch_dicts, fetch_all
 from src.discovery import column_exists, get_columns_list
 import struct
+from src.diagnostics import report_failure
 
 
 BROWSE_FEATURES = [
@@ -1415,7 +1416,11 @@ class UserMapper:
                 "FROM MP_SYSTEM_PROFILE "
                 "WHERE RTRIM(P_NAME) = ? AND P_TYPE = 'ACBROWSE' AND D_E_L_E_T_ = ' '",
                 (user_id,))
-        except Exception:
+        except Exception as exc:
+            report_failure(
+                "Nao foi possivel ler MP_SYSTEM_PROFILE (bloqueios ACBROWSE)", exc,
+                "bloqueios por perfil NAO foram aplicados; rotinas bloqueadas podem aparecer como liberadas",
+            )
             return {}
 
         overrides = {}

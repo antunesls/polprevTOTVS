@@ -1,5 +1,6 @@
 import pytest
 
+from src.diagnostics import reset_reported_failures
 from src.sql_utils import reset_rule_sequence_reservations
 
 
@@ -7,6 +8,7 @@ from src.sql_utils import reset_rule_sequence_reservations
 def _reset_rule_id_reservations():
     """Cada teste comeca sem IDs de regra reservados por testes anteriores."""
     reset_rule_sequence_reservations()
+    reset_reported_failures()
     yield
     reset_rule_sequence_reservations()
 

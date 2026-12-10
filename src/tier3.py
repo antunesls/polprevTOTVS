@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from collections import defaultdict
+from src.diagnostics import report_failure
 
 
 DEPARTMENT_LLM_CONFIDENCE_THRESHOLD = 0.95
@@ -650,7 +651,8 @@ def _fetch_all_rows(conn, table):
             cur = conn.cursor()
             cur.execute(f"SELECT * FROM {table}")
             return [dict(zip([col[0] for col in cur.description], row)) for row in cur.fetchall()]
-        except Exception:
+        except Exception as exc:
+            report_failure(f"Nao foi possivel ler a tabela {table}", exc, "ela sera tratada como vazia", once_key=f"tier3:{table}")
             return []
 
 

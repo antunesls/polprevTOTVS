@@ -1,6 +1,7 @@
 """Utilitarios compartilhados para geracao de scripts SQL (SQL Server)."""
 
 from src.database import fetch_all
+from src.diagnostics import report_failure
 
 
 def sql_literal(value):
@@ -76,7 +77,8 @@ def get_max_id(conn, table, pk_col):
         return None
     try:
         _, rows = fetch_all(conn, f"SELECT MAX({pk_col}) FROM {table}")
-    except Exception:
+    except Exception as exc:
+        report_failure(f"Nao foi possivel ler MAX({pk_col}) de {table}", exc, "IDs novos podem colidir; a trava do script vai abortar nesse caso")
         return None
     if rows and rows[0][0] is not None:
         try:
@@ -103,7 +105,8 @@ def max_auto_rule_sequence(conn, table, pk_col):
         return 0
     try:
         _, rows = fetch_all(conn, f"SELECT {pk_col} FROM {table} WHERE {pk_col} LIKE 'A%'")
-    except Exception:
+    except Exception as exc:
+        report_failure(f"Nao foi possivel ler os IDs de {table}", exc, "a numeracao de regras novas comecara em A00001; a trava do script vai abortar se colidir")
         return 0
     best = 0
     for row in rows or []:

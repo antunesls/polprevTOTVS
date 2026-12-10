@@ -4,6 +4,7 @@ import os
 from src.config import OUTPUT_DIR
 from src.discovery import column_exists, column_max_length, get_columns_list
 from src.sql_utils import get_max_id, id_collision_guard, insert_lines_at, sql_literal, transaction_begin, transaction_end
+from src.diagnostics import report_failure
 
 
 class CanonicalMenuGenerator:
@@ -42,7 +43,11 @@ class CanonicalMenuGenerator:
             cursor = self.conn.cursor()
             cursor.execute(f"SELECT {f_pk}, {f_func} FROM MPMENU_FUNCTION")
             rows = cursor.fetchall()
-        except Exception:
+        except Exception as exc:
+            report_failure(
+                "Nao foi possivel ler MPMENU_FUNCTION", exc,
+                "funcoes ja cadastradas serao inseridas de novo no menu canonico",
+            )
             return {}
         result = {}
         for row in rows:

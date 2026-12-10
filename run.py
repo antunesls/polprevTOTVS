@@ -25,6 +25,7 @@ from src.dashboard import generate_html
 from src.department_validation_report import generate_department_validation_reports
 from src.file_logger import start_file_logging, stop_file_logging
 from src.tier3 import apply_department_canonicalization, build_department_analysis, build_equivalent_profile_groups, build_tier4_users, load_existing_rules, load_existing_rule_ids, normalize_tier3_sets, routine_permissions, user_routine_items
+from src.diagnostics import report_failure
 from src.cli.ui import (
     BANNER,
     C,
@@ -1098,8 +1099,8 @@ def _generate_org_dashboards(all_reports, tier1_routines, tier2_data, tier3_clus
     if conn is not None:
         try:
             rule_name_to_id = load_existing_rule_ids(conn)
-        except Exception:
-            pass
+        except Exception as exc:
+            report_failure("Nao foi possivel ler os IDs das regras existentes", exc, "o Admin Panel mostrara regras existentes sem rule_id")
 
     from src.consolidated_inventory import build_consolidated_inventory
     consolidated = build_consolidated_inventory(
@@ -3030,7 +3031,8 @@ def _load_reports_from_files():
             current = best_by_user.get(user_key)
             if current is None or mtime > current[0]:
                 best_by_user[user_key] = (mtime, rep)
-        except Exception:
+        except Exception as exc:
+            report_failure(f"Arquivo de mapeamento ignorado: {fpath}", exc, "esse usuario fica fora da analise", once_key=f"report:{fpath}")
             continue
     reports = [rep for _, rep in best_by_user.values()]
     return reports

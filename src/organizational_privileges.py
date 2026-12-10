@@ -21,6 +21,7 @@ from src.sql_utils import (
 )
 from src.privilege_generator import build_negation_group_section, extract_auto_rule_sequence, format_auto_rule_id, save_report_json
 from src.tier3 import apply_department_canonicalization, build_department_common_routines, load_existing_rules, load_routine_linked_users, match_profile_to_existing_rules, normalize_tier3_sets, routine_code, routine_permissions
+from src.diagnostics import report_failure
 
 C = {
     "reset": "\033[0m",   "bold": "\033[1m",
@@ -82,7 +83,8 @@ def _load_routine_user_metrics():
         from src.telemetry_analyzer import load_prometheus_metrics
         metrics = load_prometheus_metrics(metrics_path)
         return metrics.get("routine_users", {})
-    except Exception:
+    except Exception as exc:
+        report_failure(f"Nao foi possivel ler a telemetria {metrics_path}", exc, "o filtro de telemetria nao sera aplicado")
         return None
 
 
@@ -420,7 +422,8 @@ class OrganizationalPrivilegeGenerator:
                 try:
                     from src.tier3 import match_profile_to_existing_rules
                     reused_rule = match_profile_to_existing_rules(c.get("routines", c.get("common_routines", [])), existing_rules)
-                except Exception:
+                except Exception as exc:
+                    report_failure("Falha ao comparar conjunto com regras existentes", exc, "o conjunto sera criado como regra nova")
                     reused_rule = None
                 if reused_rule:
                     c["reuses_existing_rule"] = reused_rule
