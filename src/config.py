@@ -38,7 +38,7 @@ API_CONFIG = {
     "tenant_id": "",
     "erp_database": "",
     "erp_module": "CFG",
-    "verify_ssl": False,
+    "verify_ssl": True,
     "timeout": 30,
 }
 

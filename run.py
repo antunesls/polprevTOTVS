@@ -2362,7 +2362,7 @@ def menu_parametrizacao():
                 success(f"ERP Modulo alterado para: {API_CONFIG['erp_module']}")
 
         elif sub.upper() == "J":
-            show_help("Valida o certificado SSL nas chamadas a API do Protheus.", "SIM / NAO")
+            show_help("Valida o certificado SSL nas chamadas a API do Protheus. Mantenha SIM em producao; use NAO so com certificado autoassinado em ambiente local.", "SIM / NAO")
             from src.config import API_CONFIG
             API_CONFIG["verify_ssl"] = not bool(API_CONFIG.get("verify_ssl"))
             success(f"Verify SSL alterado para: {'SIM' if API_CONFIG['verify_ssl'] else 'NAO'}")

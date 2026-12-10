@@ -1,9 +1,26 @@
+import sys
 import time
+
 import requests
 import urllib3
+
 from src.config import API_CONFIG
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+_insecure_warning_shown = False
+
+
+def _warn_insecure_once(base_url):
+    """Avisa uma vez quando o certificado nao sera validado e silencia o aviso repetido por request."""
+    global _insecure_warning_shown
+    if _insecure_warning_shown:
+        return
+    _insecure_warning_shown = True
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    print(
+        f"[AVISO] Verify SSL desligado: o certificado de {base_url} nao sera validado. "
+        "Use apenas em ambiente local/homologacao (Parametrizacao > Verify SSL).",
+        file=sys.stderr,
+    )
 
 
 class ProtheusAPI:
@@ -16,8 +33,10 @@ class ProtheusAPI:
         self.tenant_id = cfg.get("tenant_id", "")
         self.erp_database = cfg.get("erp_database", "") or time.strftime("%Y%m%d")
         self.erp_module = cfg.get("erp_module", "CFG")
-        self.verify_ssl = cfg.get("verify_ssl", False)
+        self.verify_ssl = cfg.get("verify_ssl", True)
         self.timeout = cfg.get("timeout", 30)
+        if not self.verify_ssl:
+            _warn_insecure_once(self.base_url)
         self._expires_at = 0
         self._refresh_token = ""
 
