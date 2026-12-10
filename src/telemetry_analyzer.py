@@ -8,6 +8,7 @@ from contextlib import redirect_stdout
 
 from src.config import OUTPUT_DIR, SCHEMA_TABLES
 from src.telemetry_statistics import build_statistics
+from src.html_utils import json_for_script_tag
 
 
 METRIC_RE = re.compile(r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)\{(?P<labels>.*)\}\s+(?P<value>[-+0-9.eE]+)\s*$")
@@ -496,7 +497,7 @@ def _chart_js_script():
 
 
 def _json(value):
-    return json.dumps(value, ensure_ascii=False)
+    return json_for_script_tag(value)
 
 
 def _profile_badge(profile):

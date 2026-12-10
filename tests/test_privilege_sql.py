@@ -266,7 +266,7 @@ class DeltaSqlTest(unittest.TestCase):
                 }
             ],
             "deleted_bindings": [
-                {"rule_name": "P_REMOVIDA", "user_id": "000001", "table": "SYS_RULES_USR_RULES"}
+                {"rule_name": "P_REMOVIDA", "rule_id": "A00001", "user_id": "000001", "table": "SYS_RULES_USR_RULES"}
             ],
         }
 
@@ -275,7 +275,12 @@ class DeltaSqlTest(unittest.TestCase):
 
         self.assertIn("SOFT DELETE", sql)
         self.assertIn("ATENCAO", sql)
-        self.assertIn("D_E_L_E_T_", sql)
+        # Remove somente o vinculo do usuario com a regra removida, nunca todos os vinculos do usuario.
+        self.assertIn(
+            "UPDATE SYS_RULES_USR_RULES SET D_E_L_E_T_ = '*' "
+            "WHERE USR_RL_ID = 'A00001' AND USER_ID = '000001' AND D_E_L_E_T_ = ' ';",
+            sql,
+        )
 
 
 class NegationGroupTest(unittest.TestCase):

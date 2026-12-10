@@ -1,9 +1,9 @@
-import json
 import os
+from src.html_utils import json_for_script_tag
 
 
 def generate_department_html(department_analysis, output_path, empresa_name=""):
-    data_json = json.dumps(department_analysis or {}, indent=2, ensure_ascii=False)
+    data_json = json_for_script_tag(department_analysis or {}, indent=2)
     title = f"CAMADAS POR DEPARTAMENTO - {empresa_name or 'EMPRESA'}"
 
     html = f"""<!DOCTYPE html>

@@ -6,3 +6,7 @@ output/
 .env
 dab-config.json
 config_user.json
+
+# Testes / ferramentas
+.pytest_cache/
+config_user.json.bak

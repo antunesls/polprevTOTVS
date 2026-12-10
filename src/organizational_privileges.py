@@ -8,6 +8,17 @@ import src.config as cfg
 from src.config import OUTPUT_DIR
 from src.discovery import column_exists
 from src.database import fetch_all, fetch_dicts
+from src.sql_utils import (
+    get_max_id,
+    id_collision_guard,
+    insert_lines_at,
+    max_auto_rule_sequence,
+    next_rule_sequence,
+    reserve_rule_sequence,
+    sql_literal,
+    transaction_begin,
+    transaction_end,
+)
 from src.privilege_generator import build_negation_group_section, extract_auto_rule_sequence, format_auto_rule_id, save_report_json
 from src.tier3 import apply_department_canonicalization, build_department_common_routines, load_existing_rules, load_routine_linked_users, match_profile_to_existing_rules, normalize_tier3_sets, routine_code, routine_permissions
 
@@ -123,26 +134,21 @@ class OrganizationalPrivilegeGenerator:
         return text
 
     def _sanitize(self, value):
-        if value is None:
-            return "NULL"
-        if isinstance(value, (int, float)):
-            return str(value)
-        escaped = str(value).replace("'", "''")
-        return f"'{escaped}'"
+        return sql_literal(value)
 
     def _get_max_id(self, table, pk_col):
-        if not pk_col:
-            return None
-        try:
-            _, rows = fetch_all(self.conn, f"SELECT MAX({pk_col}) FROM {table}")
-            if rows and rows[0][0] is not None:
-                try:
-                    return int(rows[0][0])
-                except (TypeError, ValueError):
-                    return None
-        except Exception:
-            pass
-        return None
+        return get_max_id(self.conn, table, pk_col)
+
+    def _db_max_rule_sequence(self, rules_pk):
+        """Maior sequencia A99999 existente em SYS_RULES.
+
+        MAX(RL__ID) devolve texto ('A00012'), entao a leitura e feita pelo
+        formato A99999; o _get_max_id fica como fallback para IDs numericos.
+        """
+        db_max = max_auto_rule_sequence(self.conn, "SYS_RULES", rules_pk)
+        if not db_max:
+            db_max = extract_auto_rule_sequence(self._get_max_id("SYS_RULES", rules_pk))
+        return db_max
 
     def _user_routine_set(self, report):
         return set(r["routine"] for r in report.get("routines_summary", []) if r.get("routine"))
@@ -1037,8 +1043,7 @@ class OrganizationalPrivilegeGenerator:
         rules_type = self._resolve_col("SYS_RULES", ["RUL_TYPE", "TYPE", "RULES_TYPE"])
         rules_desc = self._resolve_col("SYS_RULES", ["RL__DESCRI", "RUL_DESCRIPTION", "DESCRIPTION", "RULES_DESC"])
 
-        max_id = self._get_max_id("SYS_RULES", rules_pk)
-        self.new_rule_seq = extract_auto_rule_sequence(max_id) + 1
+        self.new_rule_seq = next_rule_sequence(self._db_max_rule_sequence(rules_pk))
         self.new_rule_id = None
         start_rule_seq = self.new_rule_seq
 
@@ -1100,8 +1105,8 @@ class OrganizationalPrivilegeGenerator:
         lines.append(f"-- Tiers: Empresa, Departamento, Conjunto, Usuario")
         lines.append("-- ==============================================")
         lines.append("")
-        lines.append("BEGIN TRANSACTION")
-        lines.append("")
+        lines.extend(transaction_begin())
+        guard_index = len(lines)
 
         lines.append("-- ==============================================")
         lines.append("-- TIER 1: PRIVILEGIO GERAL DA EMPRESA")
@@ -1218,9 +1223,13 @@ class OrganizationalPrivilegeGenerator:
         if cfg.LINK_NEGATION_GROUP:
             lines.extend(build_negation_group_section(self._resolve_col, self._sanitize, list(login_to_user_id.values())))
 
-        lines.append("COMMIT")
+        lines.extend(transaction_end())
         lines.append("")
         total_rules = self.new_rule_seq - start_rule_seq
+        planned_ids = [format_auto_rule_id(seq) for seq in range(start_rule_seq, self.new_rule_seq)]
+        insert_lines_at(lines, guard_index, id_collision_guard("SYS_RULES", rules_pk, planned_ids, "regra"))
+        if total_rules:
+            reserve_rule_sequence(self.new_rule_seq - 1)
         lines.append(f"-- Total de regras criadas: {total_rules}")
         lines.append(f"-- Total de features inseridas: {self._total_features}")
         lines.append("-- ATENCAO: Verifique os valores antes de executar em producao!")
@@ -1367,19 +1376,18 @@ class OrganizationalPrivilegeGenerator:
             self._total_transacts += 1
 
 
-def generate_delta_sql(inventory, schema, empresa_name):
+def generate_delta_sql(inventory, schema, empresa_name, conn=None):
     from src.discovery import column_exists
     from src.privilege_generator import extract_auto_rule_sequence, format_auto_rule_id
 
     def _resolve(table, candidates):
         return column_exists(schema, table, candidates)
 
-    def _sanitize(value):
-        if value is None:
-            return "NULL"
-        if isinstance(value, (int, float)):
-            return str(value)
-        return "'" + str(value).replace("'", "''") + "'"
+    _sanitize = sql_literal
+
+    def _cm(value):
+        # Texto livre em comentario SQL nao pode quebrar a linha (sairia do comentario).
+        return " ".join(str(value or "").split())
 
     rules = inventory.get("rules", []) or []
     deleted_bindings = inventory.get("deleted_bindings", []) or []
@@ -1407,7 +1415,15 @@ def generate_delta_sql(inventory, schema, empresa_name):
     usr_usr_col = _resolve("SYS_RULES_USR_RULES", ["USER_ID", "USR_ID", "URR_USR_ID", "RUR_USR_ID"])
     usr_rul_col = _resolve("SYS_RULES_USR_RULES", ["USR_RL_ID", "RUL_ID", "URR_RUL_ID", "RUR_RUL_ID"])
 
-    rule_seq = 1
+    # Proximo ID livre: considera o banco (se houver conexao), os IDs ja
+    # presentes no inventario e as reservas feitas nesta execucao.
+    known_max = max_auto_rule_sequence(conn, "SYS_RULES", rules_pk) if conn else 0
+    for rule in rules:
+        rule_id_text = str(rule.get("rule_id") or "").strip().upper()
+        if len(rule_id_text) == 6 and rule_id_text.startswith("A") and rule_id_text[1:].isdigit():
+            known_max = max(known_max, int(rule_id_text[1:]))
+    first_rule_seq = next_rule_sequence(known_max)
+    rule_seq = first_rule_seq
     feat_item = 1
     total_features = 0
     total_transacts = 0
@@ -1417,7 +1433,7 @@ def generate_delta_sql(inventory, schema, empresa_name):
     lines = []
     lines.append("-- ==============================================")
     lines.append("-- Script de privilegios DELTA")
-    lines.append(f"-- Empresa: {empresa_name}")
+    lines.append(f"-- Empresa: {_cm(empresa_name)}")
     lines.append("-- Gerado a partir do inventario consolidado")
     lines.append("-- ==============================================")
     lines.append("")
@@ -1429,14 +1445,14 @@ def generate_delta_sql(inventory, schema, empresa_name):
         lines.append("-- Revise cuidadosamente antes de executar em producao.")
         lines.append("")
 
-    lines.append("BEGIN TRANSACTION")
-    lines.append("")
+    lines.extend(transaction_begin())
+    guard_index = len(lines)
 
     new_rule_id = None
 
     for rule in rules:
         if rule.get("_marked_for_delete"):
-            lines.append(f"-- REGRA MARCADA PARA REMOCAO: {rule.get('rule_name', '')}")
+            lines.append(f"-- REGRA MARCADA PARA REMOCAO: {_cm(rule.get('rule_name', ''))}")
             lines.append("-- (soft delete nao implementado automaticamente para regras inteiras)")
             lines.append("")
             continue
@@ -1445,7 +1461,7 @@ def generate_delta_sql(inventory, schema, empresa_name):
         source = rule.get("source", "")
 
         if action == "MANTER" and source == "EXISTENTE":
-            lines.append(f"-- Regra existente sem alteracoes: {rule.get('rule_name', '')}")
+            lines.append(f"-- Regra existente sem alteracoes: {_cm(rule.get('rule_name', ''))}")
             if rule.get("has_excess"):
                 lines.append(f"-- ALERTA: regra concede acessos extras alem do necessario")
             lines.append("")
@@ -1469,14 +1485,18 @@ def generate_delta_sql(inventory, schema, empresa_name):
                 if rules_type:
                     insert_cols.append(rules_type)
                     insert_vals.append("' '")
-                lines.append(f"-- NOVA REGRA: {rule.get('rule_name', '')}")
+                lines.append(f"-- NOVA REGRA: {_cm(rule.get('rule_name', ''))}")
                 lines.append(f"INSERT INTO SYS_RULES ({', '.join(insert_cols)})")
                 lines.append(f"VALUES ({', '.join(insert_vals)});")
                 lines.append("")
             else:
-                lines.append(f"-- REGRA EXISTENTE: {rule.get('rule_name', '')} — apenas complementos abaixo")
+                lines.append(f"-- REGRA EXISTENTE: {_cm(rule.get('rule_name', ''))} — apenas complementos abaixo")
                 lines.append("")
-                new_rule_id = rule.get("rule_id", "")
+                new_rule_id = str(rule.get("rule_id") or "").strip()
+                if not new_rule_id:
+                    lines.append("-- IGNORADO: regra para complementar sem rule_id; revise o inventario")
+                    lines.append("")
+                    continue
 
             for rt in rule.get("routines", []) or []:
                 rt_code = rt.get("routine", "")
@@ -1485,7 +1505,7 @@ def generate_delta_sql(inventory, schema, empresa_name):
                 missing_features = [f for f in features if f.get("status") == "FALTANTE"]
 
                 if missing_features and action == "COMPLEMENTAR":
-                    lines.append(f"-- Complemento: {rt_code}")
+                    lines.append(f"-- Complemento: {_cm(rt_code)}")
                     trn_cols = []
                     trn_vals = []
                     if trn_rul:
@@ -1507,6 +1527,11 @@ def generate_delta_sql(inventory, schema, empresa_name):
                         trn_cols.append(trn_del)
                         trn_vals.append(_sanitize(" "))
                     if trn_cols:
+                        if trn_rul and trn_func:
+                            where = f"{trn_rul} = {_sanitize(new_rule_id)} AND {trn_func} = {_sanitize(rt_code)}"
+                            if trn_del:
+                                where += f" AND {trn_del} = ' '"
+                            lines.append(f"IF NOT EXISTS (SELECT 1 FROM SYS_RULES_TRANSACT WHERE {where})")
                         lines.append(f"INSERT INTO SYS_RULES_TRANSACT ({', '.join(trn_cols)})")
                         lines.append(f"VALUES ({', '.join(trn_vals)});")
                         total_transacts += 1
@@ -1533,7 +1558,7 @@ def generate_delta_sql(inventory, schema, empresa_name):
                         trn_cols.append(trn_del)
                         trn_vals.append(_sanitize(" "))
                     if trn_cols:
-                        lines.append(f"-- {rt_code} | {rt_desc}")
+                        lines.append(f"-- {_cm(rt_code)} | {_cm(rt_desc)}")
                         lines.append(f"INSERT INTO SYS_RULES_TRANSACT ({', '.join(trn_cols)})")
                         lines.append(f"VALUES ({', '.join(trn_vals)});")
                         total_transacts += 1
@@ -1543,9 +1568,17 @@ def generate_delta_sql(inventory, schema, empresa_name):
                         continue
                     insert_cols = []
                     insert_vals = []
+                    complement_item = action == "COMPLEMENTAR" and fet_pk and fet_rul
                     if fet_pk:
                         insert_cols.append(fet_pk)
-                        insert_vals.append(str(feat_item))
+                        if complement_item:
+                            # Regra existente: continua a numeracao de itens ja gravada no banco.
+                            insert_vals.append(
+                                f"(SELECT ISNULL(MAX(TRY_CAST({fet_pk} AS INT)), 0) + 1 "
+                                f"FROM SYS_RULES_FEATURES WHERE {fet_rul} = {_sanitize(new_rule_id)})"
+                            )
+                        else:
+                            insert_vals.append(str(feat_item))
                     if fet_rul:
                         insert_cols.append(fet_rul)
                         insert_vals.append(_sanitize(new_rule_id))
@@ -1564,7 +1597,7 @@ def generate_delta_sql(inventory, schema, empresa_name):
                     if fet_menudef and feat.get("menu_def"):
                         insert_cols.append(fet_menudef)
                         insert_vals.append(_sanitize(feat.get("menu_def", "")))
-                    lines.append(f"-- {rt_code} | {feat.get('feature', '')}")
+                    lines.append(f"-- {_cm(rt_code)} | {_cm(feat.get('feature', ''))}")
                     lines.append(f"INSERT INTO SYS_RULES_FEATURES ({', '.join(insert_cols)})")
                     lines.append(f"VALUES ({', '.join(insert_vals)});")
                     feat_item += 1
@@ -1574,7 +1607,11 @@ def generate_delta_sql(inventory, schema, empresa_name):
             for user in rule.get("users", []) or []:
                 login = user.get("login", user.get("user_id", ""))
                 uid = user.get("user_id", login)
-                lines.append(f"-- Vinculo: {login}")
+                lines.append(f"-- Vinculo: {_cm(login)}")
+                lines.append(
+                    f"IF NOT EXISTS (SELECT 1 FROM SYS_RULES_USR_RULES WHERE {usr_usr_col} = {_sanitize(uid)} "
+                    f"AND {usr_rul_col} = {_sanitize(new_rule_id)} AND D_E_L_E_T_ = ' ')"
+                )
                 lines.append(f"INSERT INTO SYS_RULES_USR_RULES ({usr_usr_col}, {usr_rul_col})")
                 lines.append(f"VALUES ({_sanitize(uid)}, {_sanitize(new_rule_id)});")
                 total_user_links += 1
@@ -1586,14 +1623,18 @@ def generate_delta_sql(inventory, schema, empresa_name):
         lines.append("-- ==============================================")
         lines.append("")
         for bind in deleted_bindings:
-            lines.append(f"-- Removendo: {bind.get('rule_name', '')} | user {bind.get('user_id', '')}")
-            lines.append(f"UPDATE {bind.get('table', 'SYS_RULES_USR_RULES')} SET D_E_L_E_T_ = '*' WHERE USER_ID = {_sanitize(bind.get('user_id', ''))};")
-            total_deletes += 1
+            lines.extend(_soft_delete_binding_lines(bind, usr_usr_col, usr_rul_col))
+            if lines[-1].startswith("UPDATE"):
+                total_deletes += 1
         lines.append("")
 
-    lines.append("COMMIT")
+    lines.extend(transaction_end())
     lines.append("")
-    lines.append(f"-- Total de regras novas criadas: {rule_seq - 1}")
+    planned_ids = [format_auto_rule_id(seq) for seq in range(first_rule_seq, rule_seq)]
+    insert_lines_at(lines, guard_index, id_collision_guard("SYS_RULES", rules_pk, planned_ids, "regra"))
+    if planned_ids:
+        reserve_rule_sequence(rule_seq - 1)
+    lines.append(f"-- Total de regras novas criadas: {rule_seq - first_rule_seq}")
     lines.append(f"-- Total de features inseridas: {total_features}")
     lines.append(f"-- Total de transacts inseridas: {total_transacts}")
     lines.append(f"-- Total de vinculos de usuario: {total_user_links}")
@@ -1602,3 +1643,30 @@ def generate_delta_sql(inventory, schema, empresa_name):
     lines.append("-- ATENCAO: Verifique os valores antes de executar em producao!")
 
     return "\n".join(lines)
+
+
+def _soft_delete_binding_lines(bind, usr_usr_col, usr_rul_col):
+    """Soft delete de UM vinculo usuario x regra em SYS_RULES_USR_RULES.
+
+    Sempre filtra pela regra (USR_RL_ID). Se o vinculo trouxer user_id, filtra
+    tambem pelo usuario; sem user_id, remove o vinculo da regra para todos os
+    usuarios. Nunca remove todos os vinculos de um usuario.
+    """
+    rule_name = str(bind.get("rule_name", "") or "")
+    rule_id = str(bind.get("rule_id", "") or "").strip()
+    user_id = str(bind.get("user_id", "") or "").strip()
+    table = str(bind.get("table") or "SYS_RULES_USR_RULES").strip().upper()
+
+    header = " ".join(f"-- Removendo: {rule_name} ({rule_id or 'sem ID'})".split()) + (f" | user {' '.join(user_id.split())}" if user_id else " | todos os usuarios")
+    if table != "SYS_RULES_USR_RULES":
+        return [header, f"-- IGNORADO: tabela nao suportada para soft delete: {' '.join(table.split())}"]
+    if not rule_id:
+        return [header, "-- IGNORADO: vinculo sem rule_id; remova manualmente"]
+    if not usr_rul_col or (user_id and not usr_usr_col):
+        return [header, "-- IGNORADO: colunas de SYS_RULES_USR_RULES nao encontradas"]
+
+    where = f"{usr_rul_col} = {sql_literal(rule_id)}"
+    if user_id:
+        where += f" AND {usr_usr_col} = {sql_literal(user_id)}"
+    where += " AND D_E_L_E_T_ = ' '"
+    return [header, f"UPDATE SYS_RULES_USR_RULES SET D_E_L_E_T_ = '*' WHERE {where};"]

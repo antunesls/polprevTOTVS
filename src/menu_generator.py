@@ -3,6 +3,7 @@ import os
 
 from src.config import OUTPUT_DIR
 from src.discovery import column_exists, column_max_length, get_columns_list
+from src.sql_utils import get_max_id, id_collision_guard, insert_lines_at, sql_literal, transaction_begin, transaction_end
 
 
 class CanonicalMenuGenerator:
@@ -12,11 +13,7 @@ class CanonicalMenuGenerator:
         self.conn = conn
 
     def _sanitize(self, value):
-        if value is None:
-            return "NULL"
-        if isinstance(value, (int, float)):
-            return str(value)
-        return f"'{str(value).replace("'", "''")}'"
+        return sql_literal(value)
 
     def _resolve_col(self, table, candidates):
         return column_exists(self.schema, table, candidates)
@@ -34,17 +31,7 @@ class CanonicalMenuGenerator:
         return self._fit_column_value("MPMENU_MENU", menu_col, base_name)
 
     def _get_max_id(self, table, pk_col):
-        if not self.conn or not pk_col:
-            return 0
-        try:
-            cursor = self.conn.cursor()
-            cursor.execute(f"SELECT MAX({pk_col}) FROM {table}")
-            row = cursor.fetchone()
-            if row and row[0] is not None:
-                return int(row[0])
-        except Exception:
-            return 0
-        return 0
+        return get_max_id(self.conn, table, pk_col) or 0
 
     def _load_existing_function_ids(self):
         f_pk = self._resolve_col("MPMENU_FUNCTION", ["F_ID", "ID"])
@@ -114,9 +101,10 @@ class CanonicalMenuGenerator:
             f"-- Modulos processados: {len(catalog)}",
             "-- ==============================================",
             "",
-            "BEGIN TRANSACTION",
-            "",
         ]
+        lines.extend(transaction_begin())
+        guard_index = len(lines)
+        planned_ids = {"MPMENU_MENU": [], "MPMENU_ITEM": [], "MPMENU_FUNCTION": []}
 
         m_pk = self._resolve_col("MPMENU_MENU", ["M_ID", "ID"])
         m_name = self._resolve_col("MPMENU_MENU", ["M_NAME", "NAME"])
@@ -160,6 +148,7 @@ class CanonicalMenuGenerator:
                 menu_id = self._generate_hex_id(f"CANON_MENU_{module_name}_{seq_menu}")
             else:
                 menu_id = seq_menu
+            planned_ids["MPMENU_MENU"].append(menu_id)
             menu_name = module_data["menu_name"]
 
             lines.append(f"-- Modulo {module_name}")
@@ -174,6 +163,7 @@ class CanonicalMenuGenerator:
                         new_func_id = self._generate_hex_id(f"CANON_FUNC_{routine_code}")
                     else:
                         new_func_id = seq_func
+                    planned_ids["MPMENU_FUNCTION"].append(new_func_id)
                     existing_functions[routine_code] = new_func_id
                     lines.extend(self._build_insert_function_lines(new_func_id, routine_code, f_pk, f_func))
 
@@ -182,6 +172,7 @@ class CanonicalMenuGenerator:
                     item_id = self._generate_hex_id(f"CANON_ITEM_{menu_id}_{routine_code}")
                 else:
                     item_id = seq_item
+                planned_ids["MPMENU_ITEM"].append(item_id)
                 lines.extend(
                     self._build_insert_item_lines(
                         item_id,
@@ -202,7 +193,12 @@ class CanonicalMenuGenerator:
             lines.extend(self._build_user_link_lines(module_name, module_data["user_ids"], link_mode, u_usr, u_mod, u_access, u_del))
             lines.append("")
 
-        lines.append("COMMIT")
+        lines.extend(transaction_end())
+        guards = []
+        guards.extend(id_collision_guard("MPMENU_MENU", m_pk, planned_ids["MPMENU_MENU"], "menu"))
+        guards.extend(id_collision_guard("MPMENU_ITEM", i_pk, planned_ids["MPMENU_ITEM"], "item de menu"))
+        guards.extend(id_collision_guard("MPMENU_FUNCTION", f_pk, planned_ids["MPMENU_FUNCTION"], "funcao de menu"))
+        insert_lines_at(lines, guard_index, guards)
         return "\n".join(lines)
 
     def _build_insert_menu_lines(self, menu_id, menu_name, module_name, m_pk, m_name, m_module, m_del):

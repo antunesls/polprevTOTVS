@@ -3,6 +3,7 @@ import os
 from collections import Counter
 from html import escape
 from src.config import OUTPUT_DIR
+from src.html_utils import json_for_script_tag
 
 
 def build_tree(items):
@@ -394,10 +395,10 @@ tr:hover {{ background:#1c2129; }}
 new Chart(document.getElementById('barChart'), {{
   type: 'bar',
   data: {{
-    labels: {json.dumps([p[0] for p in top_prefixes])},
+    labels: {json_for_script_tag([p[0] for p in top_prefixes])},
     datasets: [{{
       label: 'Quantidade',
-      data: {json.dumps([p[1] for p in top_prefixes])},
+      data: {json_for_script_tag([p[1] for p in top_prefixes])},
       backgroundColor: ['#58a6ff','#3fb950','#d2991d','#f78166','#bc8cff','#56d4dd','#ff7b72','#79c0ff','#a5d6ff','#ffa198','#d2a8ff','#ffc966','#e3b341','#8b949e','#6e7681'],
       borderRadius: 6,
     }}]

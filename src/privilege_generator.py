@@ -3,6 +3,17 @@ import os
 
 import src.config as cfg
 from src.config import OUTPUT_DIR
+from src.sql_utils import (
+    get_max_id,
+    id_collision_guard,
+    insert_lines_at,
+    max_auto_rule_sequence,
+    next_rule_sequence,
+    reserve_rule_sequence,
+    sql_literal,
+    transaction_begin,
+    transaction_end,
+)
 
 
 def extract_auto_rule_sequence(value):
@@ -60,12 +71,7 @@ class PrivilegeGenerator:
         self.schema = schema
 
     def _sanitize(self, value):
-        if value is None:
-            return "NULL"
-        if isinstance(value, (int, float)):
-            return str(value)
-        escaped = str(value).replace("'", "''")
-        return f"'{escaped}'"
+        return sql_literal(value)
 
     def generate_sql(self, rule_name="ACESSOS_USR001"):
         lines = []
@@ -75,8 +81,8 @@ class PrivilegeGenerator:
         lines.append(f"-- Rotinas mapeadas: {self.report['total_routines']}")
         lines.append("-- ==============================================")
         lines.append("")
-        lines.append("BEGIN TRANSACTION")
-        lines.append("")
+        lines.extend(transaction_begin())
+        guard_index = len(lines)
 
         rules_pk = self._resolve_col("SYS_RULES", ["RL__ID", "RUL_ID", "ID"])
         rules_name = self._resolve_col("SYS_RULES", ["RL__CODIGO", "RUL_NAME", "NAME", "RULES_NAME"])
@@ -211,8 +217,10 @@ class PrivilegeGenerator:
             user_ids = [self.report.get("user_id")]
             lines.extend(build_negation_group_section(self._resolve_col, self._sanitize, user_ids))
 
-        lines.append("COMMIT")
+        lines.extend(transaction_end())
         lines.append("")
+        insert_lines_at(lines, guard_index, id_collision_guard("SYS_RULES", rules_pk, [new_rule_id], "regra"))
+        reserve_rule_sequence(new_rule_seq)
         lines.append(f"-- Total de INSERTs gerados em SYS_RULES_FEATURES: {generated_count}")
         lines.append("-- ATENCAO: Verifique os valores antes de executar em producao!")
 
@@ -238,34 +246,13 @@ class PrivilegeGenerator:
         return text
 
     def _get_max_id(self, table, pk_col):
-        if not pk_col:
-            return None
-        try:
-            from src.database import fetch_all
-            _, rows = fetch_all(self.report.get("_conn"), f"SELECT MAX({pk_col}) FROM {table}")
-            if rows and rows[0][0] is not None:
-                try:
-                    return int(rows[0][0])
-                except (TypeError, ValueError):
-                    return None
-        except Exception:
-            pass
-        return None
+        return get_max_id(self.report.get("_conn"), table, pk_col)
 
     def _next_auto_rule_sequence(self, table, pk_col):
-        conn = self.report.get("_conn")
-        if conn and pk_col:
-            try:
-                from src.database import fetch_all
-                _, rows = fetch_all(
-                    conn,
-                    f"SELECT MAX(CAST(SUBSTRING({pk_col}, 2, 5) AS INT)) FROM {table} WHERE {pk_col} LIKE 'A_____'",
-                )
-                if rows and rows[0][0] is not None:
-                    return int(rows[0][0]) + 1
-            except Exception:
-                pass
-        return extract_auto_rule_sequence(self._get_max_id(table, pk_col)) + 1
+        db_max = max_auto_rule_sequence(self.report.get("_conn"), table, pk_col)
+        if not db_max:
+            db_max = extract_auto_rule_sequence(self._get_max_id(table, pk_col))
+        return next_rule_sequence(db_max)
 
     def _append_transact_row(self, lines, rule_id, routine, generated_transact,
                             trn_rul, trn_func, trn_desc, trn_access, trn_checksum, trn_del):

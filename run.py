@@ -2,8 +2,6 @@
 # -*- coding: utf-8 -*-
 import sys
 import os
-import time
-import threading
 import json
 import atexit
 import fnmatch
@@ -18,55 +16,32 @@ import src.config as cfg
 from src.user_mapper import UserMapper
 from src.menu_generator import CanonicalMenuGenerator
 from src.privilege_generator import PrivilegeGenerator, save_report_json
+from src.sql_utils import max_auto_rule_sequence, next_rule_sequence
 from src.report_privilege_generator import ReportPrivilegeGenerator, collect_report_routines, extract_report_routines
 from src.dashboard import generate_html
 from src.department_validation_report import generate_department_validation_reports
 from src.file_logger import start_file_logging, stop_file_logging
 from src.tier3 import apply_department_canonicalization, build_department_analysis, build_equivalent_profile_groups, build_tier4_users, load_existing_rules, load_existing_rule_ids, normalize_tier3_sets, routine_permissions, user_routine_items
+from src.cli.ui import (
+    BANNER,
+    C,
+    SPINNER_CHARS,
+    error,
+    fail,
+    info,
+    ok,
+    section,
+    show_offline_banner,
+    spin,
+    spin_stop,
+    spin_text,
+    success,
+    warn,
+    wizard_step,
+    wizard_summary,
+)
 
-
-C = {
-    "reset": "\033[0m",   "bold": "\033[1m",
-    "dim": "\033[2m",     "red": "\033[91m",
-    "green": "\033[92m",  "yellow": "\033[93m",
-    "blue": "\033[94m",   "cyan": "\033[96m",
-    "magenta": "\033[95m","white": "\033[97m",
-}
-if os.name == "nt":
-    os.system("")
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-SPINNER_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _runtime_log_state = None
-
-
-BANNER_LINES = [
-    "  ██████╗  ██████╗ ██╗     ██████╗ ██████╗ ███████╗██╗   ██╗  ",
-    "  ██╔══██╗██╔═══██╗██║     ██╔══██╗██╔══██╗██╔════╝██║   ██║  ",
-    "  ██████╔╝██║   ██║██║     ██████╔╝██████╔╝█████╗  ██║   ██║  ",
-    "  ██╔═══╝ ██║   ██║██║     ██╔═══╝ ██╔══██╗██╔══╝  ╚██╗ ██╔╝  ",
-    "  ██║     ╚██████╔╝███████╗██║     ██║  ██║███████╗ ╚████╔╝   ",
-    "  ╚═╝      ╚═════╝ ╚══════╝╚═╝     ╚═╝  ╚═╝╚══════╝  ╚═══╝    ",
-    "                                                        ",
-    "     ████████╗ ██████╗ ████████╗██╗   ██╗███████╗       ",
-    "     ╚══██╔══╝██╔═══██╗╚══██╔══╝██║   ██║██╔════╝       ",
-    "        ██║   ██║   ██║   ██║   ██║   ██║███████╗       ",
-    "        ██║   ██║   ██║   ██║   ╚██╗ ██╔╝╚════██║       ",
-    "        ██║   ╚██████╔╝   ██║    ╚████╔╝ ███████║       ",
-    "        ╚═╝    ╚═════╝    ╚═╝     ╚═══╝  ╚══════╝       ",
-    "                                                        ",
-    "        Mapeador de Acessos e Privilegios - Protheus      ",
-    "                                                        ",
-]
-W = max(len(line.rstrip("\n")) for line in BANNER_LINES)
-_aligned = [f"║{line.ljust(W)}║" for line in BANNER_LINES]
-_joined = "\n".join(_aligned)
-
-BANNER = f"""{C["cyan"]}{C["bold"]}
-╔{'═' * W}╗
-{_joined}
-╚{'═' * W}╝
-{C["reset"]}"""
 
 
 def cls():
@@ -76,31 +51,6 @@ def cls():
 def wait_enter():
     print(f"\n  {C['dim']}{'─' * 54}{C['reset']}")
     input(f"  {C['dim']}Pressione ENTER para voltar ao menu...{C['reset']}")
-
-
-def _spin_worker(stop_event, prefix):
-    i = 0
-    while not stop_event.is_set():
-        sys.stdout.write(f"\r  {prefix} {C['cyan']}{SPINNER_CHARS[i % len(SPINNER_CHARS)]}{C['reset']}")
-        sys.stdout.flush()
-        time.sleep(0.08)
-        i += 1
-
-
-def spin_text(prefix, text):
-    stop = threading.Event()
-    t = threading.Thread(target=_spin_worker, args=(stop, f"{C['cyan']}[{prefix}]{C['reset']}"))
-    t.daemon = True
-    t.start()
-    return stop, prefix
-
-
-def spin_stop(stop_event, prefix, text, ok=True):
-    stop_event.set()
-    time.sleep(0.12)
-    icon = f"{C['green']}OK{C['reset']}" if ok else f"{C['red']}ERRO{C['reset']}"
-    sys.stdout.write(f"\r  {C['cyan']}[{prefix}]{C['reset']} {icon}  {text}\n")
-    sys.stdout.flush()
 
 
 def initialize_runtime_logging():
@@ -273,6 +223,62 @@ def run_telemetry_analysis():
         fail(str(e))
 
 
+def _default_adjusted_rules_path():
+    candidates = []
+    for folder in (OUTPUT_DIR, os.path.join(os.path.expanduser("~"), "Downloads")):
+        for path in glob.glob(os.path.join(folder, "regras_ajustadas*.json")):
+            if os.path.isfile(path):
+                candidates.append(path)
+    if candidates:
+        return max(candidates, key=os.path.getmtime)
+    return os.path.join(OUTPUT_DIR, "regras_ajustadas.json")
+
+
+def run_delta_sql_from_adjusted_json(json_path=None):
+    """Gera o SQL delta em Python a partir do JSON salvo no Admin Panel.
+
+    E o caminho recomendado: usa as colunas reais do banco, IDs de regra livres,
+    vinculos idempotentes e soft delete restrito a regra removida.
+    """
+    section("SQL DAS REGRAS AJUSTADAS")
+    from src.organizational_privileges import generate_delta_sql
+
+    if json_path is None:
+        default_path = _default_adjusted_rules_path()
+        json_path = input(f"  Arquivo JSON do Admin Panel [{default_path}]: ").strip().strip('"') or default_path
+    if not os.path.exists(json_path):
+        error(f"Arquivo nao encontrado: {json_path}")
+        return None
+    try:
+        with open(json_path, "r", encoding="utf-8-sig") as f:
+            inventory = json.load(f)
+    except (OSError, ValueError) as e:
+        error(f"Nao foi possivel ler o JSON: {e}")
+        return None
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("rules"), list):
+        error("JSON invalido: esperado um objeto com a lista 'rules' (salvo pelo botao JSON do Admin Panel).")
+        return None
+
+    empresa = cfg.EMPRESA_NAME or "EMPRESA"
+    try:
+        with get_connection() as conn:
+            schema = discover_columns_for_tables(SCHEMA_TABLES, conn)
+            sql = generate_delta_sql(inventory, schema, empresa, conn=conn)
+    except Exception as e:
+        fail(str(e))
+        return None
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    safe_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in empresa)
+    sql_path = os.path.join(OUTPUT_DIR, f"{safe_name}_delta.sql")
+    with open(sql_path, "w", encoding="utf-8") as f:
+        f.write(sql)
+    success(f"Script delta salvo em: {C['bold']}{sql_path}{C['reset']}")
+    rules = inventory.get("rules", [])
+    info(f"Regras no JSON: {len(rules)} | Vinculos removidos: {len(inventory.get('deleted_bindings') or [])}")
+    return sql_path
+
+
 _cached_routine_user_metrics = None
 
 def _load_routine_user_metrics():
@@ -314,12 +320,6 @@ def _apply_telemetry_filter_for_rules(reports, min_calls=1, metrics=None):
         return reports
 
 
-def show_offline_banner():
-    D = C["dim"]; R = C["reset"]; G = C["green"]
-    print(f"  {D}─── {G}MODO OFFLINE{D} ─── Dados carregados do export.json ───{R}")
-    print()
-
-
 def wizard_box(title, subtitle=None):
     cls()
     print(BANNER)
@@ -332,23 +332,6 @@ def wizard_box(title, subtitle=None):
     if subtitle:
         print(f"  {CY}  {D}{subtitle}{R}")
     print(f"  {CY}{chr(0x2550) * 56}{R}")
-    print()
-
-
-def wizard_step(step, total, text):
-    CY = C["cyan"]; B = C["bold"]; R = C["reset"]
-    print(f"  {CY}[ETAPA {step}/{total}]{R} {B}{text}{R}")
-    print()
-
-
-def wizard_summary(title, items):
-    CY = C["cyan"]; B = C["bold"]; D = C["dim"]; R = C["reset"]
-    print(f"  {CY}{chr(0x2500) * 56}{R}")
-    print(f"  {B}{title}{R}")
-    print(f"  {CY}{chr(0x2500) * 56}{R}")
-    for label, value in items:
-        print(f"  {D}{label}:{R} {value}")
-    print(f"  {CY}{chr(0x2500) * 56}{R}")
     print()
 
 
@@ -1082,6 +1065,11 @@ def _load_existing_links(conn):
     return links
 
 
+def _next_free_rule_sequence(conn):
+    """Primeira sequencia A99999 livre em SYS_RULES (considera reservas desta execucao)."""
+    return next_rule_sequence(max_auto_rule_sequence(conn, "SYS_RULES", "RL__ID"))
+
+
 def _generate_org_dashboards(all_reports, tier1_routines, tier2_data, tier3_clusters, tier3_unclustered, tier4_users, existing_rules=None, existing_links=None, conn=None, menu_reports=None):
     G = C["green"]; CY = C["cyan"]; R = C["reset"]
     section("DASHBOARD")
@@ -1136,7 +1124,7 @@ def _generate_org_dashboards(all_reports, tier1_routines, tier2_data, tier3_clus
 
     from src.html_admin import generate_admin_html
     admin_path = os.path.join(OUTPUT_DIR, "camadas_admin.html")
-    generate_admin_html(consolidated, admin_path, cfg.EMPRESA_NAME)
+    generate_admin_html(consolidated, admin_path, cfg.EMPRESA_NAME, next_rule_seq=_next_free_rule_sequence(conn))
 
     import webbrowser
     webbrowser.open(f"file://{os.path.abspath(admin_path)}")
@@ -1340,7 +1328,7 @@ def run_scoped_admin(scope_type, scope_value, mapper=None, schema=None, conn=Non
 
         safe_name = scope_value.upper().replace(" ", "_")
         admin_path = os.path.join(OUTPUT_DIR, f"{safe_name}_admin.html")
-        generate_admin_html(consolidated, admin_path, cfg.EMPRESA_NAME)
+        generate_admin_html(consolidated, admin_path, cfg.EMPRESA_NAME, next_rule_seq=_next_free_rule_sequence(conn))
 
         import webbrowser
         webbrowser.open(f"file://{os.path.abspath(admin_path)}")
@@ -1477,6 +1465,8 @@ def wizard_ferramentas():
         print(row(f"{L}║{R}    │ {D}Script DELETE p/ SYS_RULES e relacionadas{R}"))
         print(row(f"{L}║{R}  {B}4{R} │ {W}Analisar telemetria{R}"))
         print(row(f"{L}║{R}    │ {D}Confrontar uso real x acessos exportados{R}"))
+        print(row(f"{L}║{R}  {B}5{R} │ {W}SQL das regras ajustadas (JSON){R}"))
+        print(row(f"{L}║{R}    │ {D}regras_ajustadas.json do Admin Panel{R}"))
         print(row(f"{L}║{R}  {B}0{R} │ {RD}Voltar{R}"))
         print(f"  {L}╚{'═' * BOX}╝{R}")
         print()
@@ -1492,6 +1482,9 @@ def wizard_ferramentas():
             wizard_clean()
         elif sub == "4":
             run_telemetry_analysis()
+        elif sub == "5":
+            run_delta_sql_from_adjusted_json()
+            wait_enter()
         else:
             print(f"\n  {C['red']}Opcao invalida!{C['reset']}\n")
 
@@ -1583,34 +1576,6 @@ def menu():
     print(f"  {L}╚{'═' * BOX}╝{R}")
     print()
     return input(f"  {B}Opcao:{R} ").strip()
-
-
-def section(header):
-    print(f"\n  {C['cyan']}{C['bold']}[{header}]{C['reset']}", end="", flush=True)
-
-
-def ok(text=""):
-    print(f" {C['green']}OK{C['reset']}  {text}")
-
-
-def fail(text=""):
-    print(f" {C['red']}FALHA{C['reset']}  {text}")
-
-
-def info(text):
-    print(f"  {C['dim']}{text}{C['reset']}")
-
-
-def warn(text):
-    print(f"  {C['yellow']}⚠ {text}{C['reset']}")
-
-
-def success(text):
-    print(f"  {C['green']}✓ {text}{C['reset']}")
-
-
-def error(text):
-    print(f"  {C['red']}✗ {text}{C['reset']}")
 
 
 def _build_telemetry_reports(mapper, conn, login=None, metrics_path=None, progress=None):
@@ -1902,16 +1867,6 @@ def run_report_privileges():
         info("  - SQL Server esta rodando?")
         info("  - ODBC Driver 17 instalado?")
         info("  - Credenciais corretas?")
-
-
-def spin(text, duration=1.0):
-    i = 0
-    end = time.time() + duration
-    while time.time() < end:
-        sys.stdout.write(f"\r  {C['cyan']}{SPINNER_CHARS[i % len(SPINNER_CHARS)]}{C['reset']} {text}")
-        sys.stdout.flush()
-        time.sleep(0.08)
-        i += 1
 
 
 def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_menu=False, menu_link_mode="replace", gen_report_priv=False, telemetry_source=False, metrics_path=None):
@@ -3918,7 +3873,10 @@ def main():
 
 
 if __name__ == "__main__":
-    load_user_config()
+    if not load_user_config():
+        print(f"\n  {C['yellow']}A configuracao salva nao foi carregada (detalhes acima).{C['reset']}")
+        print(f"  {C['yellow']}Confira o banco em Parametrizacao antes de gerar scripts.{C['reset']}")
+        wait_enter()
     _runtime_log_state = initialize_runtime_logging()
     if _runtime_log_state is not None:
         atexit.register(shutdown_runtime_logging, _runtime_log_state)

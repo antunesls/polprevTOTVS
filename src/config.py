@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 
 DB_CONFIG = {
     "server": "localhost",
@@ -68,12 +69,55 @@ SCHEMA_TABLES = [
 ]
 
 
+# Segredos podem vir de variaveis de ambiente em vez do config_user.json.
+# Quando definida, a variavel tem prioridade e o valor NAO e gravado no arquivo.
+SECRET_ENV_VARS = {
+    "db_password": "POLPREV_DB_PASSWORD",
+    "llm_api_key": "POLPREV_LLM_API_KEY",
+    "api_password": "POLPREV_API_PASSWORD",
+    "api_bearer_token": "POLPREV_API_BEARER_TOKEN",
+}
+
+CONFIG_LOAD_ERROR = None
+
+
+def _env_secret(name):
+    value = os.environ.get(SECRET_ENV_VARS[name], "")
+    return value if value else None
+
+
+def _apply_env_secrets():
+    db_password = _env_secret("db_password")
+    if db_password is not None:
+        DB_CONFIG["password"] = db_password
+    llm_api_key = _env_secret("llm_api_key")
+    if llm_api_key is not None:
+        globals()["LLM_API_KEY"] = llm_api_key
+    api_password = _env_secret("api_password")
+    if api_password is not None:
+        API_CONFIG["api_password"] = api_password
+    api_token = _env_secret("api_bearer_token")
+    if api_token is not None:
+        API_CONFIG["bearer_token"] = api_token
+
+
 def load_user_config():
+    """Carrega config_user.json e aplica segredos de variaveis de ambiente.
+
+    Retorna True se carregou (ou se o arquivo nao existe) e False se o arquivo
+    existe mas nao pode ser lido. Nesse caso os valores padrao sao mantidos,
+    CONFIG_LOAD_ERROR guarda o motivo e um aviso e escrito em stderr, para que
+    o usuario nao conecte sem perceber no banco padrao.
+    """
+    globals()["CONFIG_LOAD_ERROR"] = None
     if not os.path.exists(CONFIG_USER_PATH):
-        return
+        _apply_env_secrets()
+        return True
     try:
         with open(CONFIG_USER_PATH, "r", encoding="utf-8") as f:
             user_cfg = json.load(f)
+        if not isinstance(user_cfg, dict):
+            raise ValueError("o conteudo deve ser um objeto JSON")
         DB_CONFIG.update(user_cfg.get("db", {}))
         globals()["PRIVILEGE_MODE"] = user_cfg.get("privilege_mode", "per_user")
         globals()["IGNORE_SINGLE_USER_DEPARTMENTS"] = user_cfg.get("ignore_single_user_departments", True)
@@ -97,8 +141,18 @@ def load_user_config():
         if api_cfg:
             API_CONFIG.update(api_cfg)
         _sync_organizational_privileges_config()
-    except Exception:
-        pass
+    except Exception as exc:
+        message = f"{CONFIG_USER_PATH}: {exc}"
+        globals()["CONFIG_LOAD_ERROR"] = message
+        print(
+            f"[AVISO] Nao foi possivel ler a configuracao salva ({message}). "
+            "Usando valores padrao; revise o arquivo ou salve novamente pelo menu de Parametrizacao.",
+            file=sys.stderr,
+        )
+        _apply_env_secrets()
+        return False
+    _apply_env_secrets()
+    return True
 
 
 def _sync_organizational_privileges_config():
@@ -112,8 +166,14 @@ def _sync_organizational_privileges_config():
 
 
 def save_user_config():
+    def _secret(name, value):
+        return "" if _env_secret(name) is not None else value
+
     data = {
-        "db": {k: DB_CONFIG[k] for k in ("server", "database", "username", "password", "driver")},
+        "db": {
+            **{k: DB_CONFIG[k] for k in ("server", "database", "username", "driver")},
+            "password": _secret("db_password", DB_CONFIG["password"]),
+        },
         "privilege_mode": PRIVILEGE_MODE,
         "ignore_single_user_departments": IGNORE_SINGLE_USER_DEPARTMENTS,
         "cluster_similarity_threshold": CLUSTER_SIMILARITY_THRESHOLD,
@@ -127,7 +187,7 @@ def save_user_config():
         "tier3_majority_dept_ratio": TIER3_MAJORITY_DEPT_RATIO,
         "link_negation_group": LINK_NEGATION_GROUP,
         "empresa_name": EMPRESA_NAME,
-        "llm_api_key": LLM_API_KEY,
+        "llm_api_key": _secret("llm_api_key", LLM_API_KEY),
         "llm_base_url": LLM_BASE_URL,
         "llm_model": LLM_MODEL,
         "file_logging_enabled": FILE_LOGGING_ENABLED,
@@ -136,8 +196,8 @@ def save_user_config():
             "enabled": API_CONFIG["enabled"],
             "base_url": API_CONFIG["base_url"],
             "api_username": API_CONFIG["api_username"],
-            "api_password": API_CONFIG["api_password"],
-            "bearer_token": API_CONFIG["bearer_token"],
+            "api_password": _secret("api_password", API_CONFIG["api_password"]),
+            "bearer_token": _secret("api_bearer_token", API_CONFIG["bearer_token"]),
             "tenant_id": API_CONFIG["tenant_id"],
             "erp_database": API_CONFIG["erp_database"],
             "erp_module": API_CONFIG["erp_module"],
@@ -145,6 +205,14 @@ def save_user_config():
             "timeout": API_CONFIG["timeout"],
         },
     }
+    if CONFIG_LOAD_ERROR and os.path.exists(CONFIG_USER_PATH):
+        # Preserva o arquivo que nao pode ser lido antes de sobrescreve-lo com os padroes.
+        backup_path = CONFIG_USER_PATH + ".bak"
+        try:
+            os.replace(CONFIG_USER_PATH, backup_path)
+        except OSError:
+            pass
+        globals()["CONFIG_LOAD_ERROR"] = None
     with open(CONFIG_USER_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 

@@ -1,3 +1,4 @@
+import html
 import json
 import os
 from src.config import OUTPUT_DIR
@@ -52,13 +53,13 @@ def generate_sanitation_html(data=None, output_path=None):
                 val = item.get(col, "")
                 if isinstance(val, dict):
                     val = json.dumps(val, ensure_ascii=False)[:120]
-                cells += f"<td>{val}</td>"
+                cells += f"<td>{html.escape(str(val))}</td>"
             rows += f"<tr>{cells}</tr>"
 
         return f"""
         <h3>{title} ({len(items)} registros)</h3>
         <table>
-            <thead><tr>{''.join(f'<th>{c}</th>' for c in columns)}</tr></thead>
+            <thead><tr>{''.join(f'<th>{html.escape(str(c))}</th>' for c in columns)}</tr></thead>
             <tbody>{rows}</tbody>
         </table>"""
 
@@ -116,7 +117,7 @@ def generate_sanitation_html(data=None, output_path=None):
 
     raw_totals = json.dumps(totals, indent=2, ensure_ascii=False) if not totals.get("_error") else "{}"
 
-    html = f"""<!DOCTYPE html>
+    page_html = f"""<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
@@ -153,7 +154,7 @@ tr:hover {{ background:#1a2744; }}
 {tables_html}
 <div class="raw-data">
     <h3 style="color:#00d4ff;margin-top:0">Dados Brutos - sanitation/totals</h3>
-    <pre>{raw_totals}</pre>
+    <pre>{html.escape(raw_totals)}</pre>
 </div>
 <div class="footer">polprevTOTVS - Saneamento de Privilegios</div>
 </body>
@@ -161,7 +162,7 @@ tr:hover {{ background:#1a2744; }}
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
-        f.write(html)
+        f.write(page_html)
     return output_path
 
 

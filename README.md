@@ -145,10 +145,14 @@ O script de saida e `output/<empresa>_organizacional.sql` e inclui `INSERT`s em 
 polprevTOTVS/
 ├── run.py                          # CLI principal (menu interativo, ASCII art, spinner)
 ├── polprevTOTVS.ps1                # Script PowerShell para setup (venv + execução)
-├── requirements.txt                # pyodbc>=5.0.0
+├── requirements.txt                # pyodbc, requests (versões com limite superior)
+├── requirements-dev.txt            # + pytest (para rodar os testes)
 ├── config_user.json                # (gerado) Configurações persistidas pelo menu
 ├── src/
 │   ├── config.py                   # DB_CONFIG, SCHEMA_TABLES, OUTPUT_DIR e parâmetros
+│   ├── sql_utils.py                # Escape SQL, transação (XACT_ABORT), trava de IDs, sequência de regras
+│   ├── html_utils.py               # JSON seguro para embutir em <script>
+│   ├── cli/ui.py                   # Cores, banner, spinner e mensagens do terminal
 │   ├── database.py                 # Conexão MSSQL, fetch_dicts, fetch_all
 │   ├── discovery.py                # Descoberta de colunas via INFORMATION_SCHEMA
 │   ├── user_mapper.py              # Mapeamento principal (menus, rotinas, privilégios, ACBROWSE)
@@ -350,6 +354,10 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python run.py
+
+# Testes
+pip install -r requirements-dev.txt
+python -m pytest -q
 ```
 
 ### Menu interativo
@@ -380,7 +388,7 @@ No modo `organizational_layer`, a opção `6` gera apenas os arquivos em `output
 - **pyodbc** 5.0+
 - **ODBC Driver 17 for SQL Server** (ou superior)
 - **Banco Protheus** com as tabelas de sistema acessíveis
-- **Credenciais** configuradas em `src/config.py`
+- **Credenciais** configuradas pelo menu de Parametrização (ou por variáveis de ambiente, ver abaixo)
 
 ---
 
@@ -408,6 +416,41 @@ Principais parâmetros:
 | `FILE_LOGGING_ENABLED` / `LOG_DIR` | `True` / `output/logs` | Gravação de logs em arquivo |
 
 > **Nota:** `MP_SYSTEM_PROFILE` não está em `SCHEMA_TABLES` pois é consultada dinamicamente via SQL direto.
+
+### Segredos por variável de ambiente
+
+Senhas e chaves podem ficar fora do `config_user.json`. Quando a variável está definida, ela tem prioridade e o valor **não** é gravado no arquivo ao salvar:
+
+| Variável | Substitui |
+|----------|-----------|
+| `POLPREV_DB_PASSWORD` | `DB_CONFIG["password"]` |
+| `POLPREV_LLM_API_KEY` | `LLM_API_KEY` |
+| `POLPREV_API_PASSWORD` | `API_CONFIG["api_password"]` |
+| `POLPREV_API_BEARER_TOKEN` | `API_CONFIG["bearer_token"]` |
+
+Se o `config_user.json` existir mas não puder ser lido (JSON inválido), o programa avisa na abertura e usa os valores padrão. Ao salvar de novo, o arquivo antigo é preservado em `config_user.json.bak`.
+
+---
+
+## Segurança dos scripts SQL gerados
+
+Todos os scripts (`*_privileges.sql`, `*_organizacional.sql`, `relatorios_privileges.sql`, `canonical_menus.sql`, `*_delta.sql` e a prévia do Admin Panel) seguem as mesmas regras:
+
+- **Transação atômica**: começam com `SET XACT_ABORT ON; BEGIN TRANSACTION;`. Qualquer erro (chave duplicada, valor truncado) desfaz o script inteiro em vez de gravar uma regra pela metade.
+- **Trava de IDs**: os IDs novos (`A99999` em `SYS_RULES`, IDs numéricos de `MPMENU_*`) são calculados na geração. O script começa com um `IF EXISTS ... THROW` que aborta a execução se algum desses IDs já existir, por exemplo quando o banco mudou desde a geração ou o script já foi executado.
+- **IDs distintos na mesma execução**: scripts gerados na mesma sessão (um por usuário no lote, organizacional + relatórios) reservam a sequência e não repetem IDs entre si.
+- **Escape de texto**: aspas simples são duplicadas, também no SQL gerado pelo navegador. Quebras de linha em nomes não escapam dos comentários `--`.
+- **Soft delete restrito**: a remoção de vínculo sempre filtra pela regra (`USR_RL_ID`) e, se informado, pelo usuário. Nunca remove todos os vínculos de um usuário.
+
+### SQL a partir do Admin Panel
+
+O botão **SQL** do Admin Panel gera uma prévia no navegador. Para o script final, salve o JSON (`regras_ajustadas.json`) e use **Ferramentas → 5. SQL das regras ajustadas (JSON)**. Esse fluxo:
+- usa as colunas reais do banco;
+- pega IDs livres;
+- torna os complementos idempotentes (`IF NOT EXISTS` em vínculos e transacts);
+- continua a numeração de `RL__ITEM` das regras existentes.
+
+O resultado é gravado em `output/<empresa>_delta.sql`.
 
 ---
 

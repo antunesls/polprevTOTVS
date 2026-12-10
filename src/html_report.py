@@ -1,5 +1,5 @@
-import json
 import os
+from src.html_utils import json_for_script_tag
 
 
 def _routine_code(item):
@@ -63,7 +63,7 @@ def generate_cluster_html(tier1, tier2, tier3_clusters, unclustered, tier4, user
         "deleted_bindings": (consolidated_inventory or {}).get("deleted_bindings", []),
     }
 
-    data_json = json.dumps(data, indent=2, ensure_ascii=False)
+    data_json = json_for_script_tag(data, indent=2)
 
     html = f"""<!DOCTYPE html>
 <html lang="pt-BR">

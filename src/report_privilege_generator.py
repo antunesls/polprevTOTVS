@@ -3,7 +3,17 @@ import unicodedata
 
 from src.config import OUTPUT_DIR
 from src.discovery import column_exists, column_max_length
-from src.privilege_generator import extract_auto_rule_sequence, format_auto_rule_id
+from src.privilege_generator import format_auto_rule_id
+from src.sql_utils import (
+    id_collision_guard,
+    insert_lines_at,
+    max_auto_rule_sequence,
+    next_rule_sequence,
+    reserve_rule_sequence,
+    sql_literal,
+    transaction_begin,
+    transaction_end,
+)
 
 
 REPORTS_FOLDER_TOKEN = "relat"
@@ -138,12 +148,7 @@ class ReportPrivilegeGenerator:
         self.conn = conn
 
     def _sanitize(self, value):
-        if value is None:
-            return "NULL"
-        if isinstance(value, (int, float)):
-            return str(value)
-        escaped = str(value).replace("'", "''")
-        return f"'{escaped}'"
+        return sql_literal(value)
 
     def _resolve_col(self, table, candidates):
         return column_exists(self.schema, table, candidates)
@@ -156,19 +161,9 @@ class ReportPrivilegeGenerator:
         return text
 
     def _get_max_auto_rule_sequence(self):
+        """Proxima sequencia livre de regra (A99999), considerando reservas da execucao."""
         rules_pk = self._resolve_col("SYS_RULES", ["RL__ID", "RUL_ID", "ID"])
-        if self.conn and rules_pk:
-            try:
-                cursor = self.conn.cursor()
-                cursor.execute(
-                    f"SELECT MAX(CAST(SUBSTRING({rules_pk}, 2, 5) AS INT)) FROM SYS_RULES WHERE {rules_pk} LIKE 'A_____'"
-                )
-                row = cursor.fetchone()
-                if row and row[0] is not None:
-                    return int(row[0]) + 1
-            except Exception:
-                pass
-        return 1
+        return next_rule_sequence(max_auto_rule_sequence(self.conn, "SYS_RULES", rules_pk))
 
     def _load_existing_rule_ids(self):
         if not self.conn:
@@ -221,9 +216,11 @@ class ReportPrivilegeGenerator:
             "-- Somente transacoes de rotina: sem matriz de features",
             "-- ==============================================",
             "",
-            "BEGIN TRANSACTION",
-            "",
         ]
+        lines.extend(transaction_begin())
+        guard_index = len(lines)
+        new_rule_ids = []
+        new_rule_seqs = []
 
         rules_pk = self._resolve_col("SYS_RULES", ["RL__ID", "RUL_ID", "ID"])
         rules_name = self._resolve_col("SYS_RULES", ["RL__CODIGO", "RUL_NAME", "NAME", "RULES_NAME"])
@@ -243,7 +240,7 @@ class ReportPrivilegeGenerator:
         if existing_rule_ids is None:
             existing_rule_ids = self._load_existing_rule_ids()
 
-        next_rule_seq = extract_auto_rule_sequence(self._get_max_auto_rule_sequence())
+        next_rule_seq = self._get_max_auto_rule_sequence()
         total_routines = 0
         total_links = 0
 
@@ -254,6 +251,8 @@ class ReportPrivilegeGenerator:
             updating_existing = bool(rule_id)
             if not updating_existing:
                 rule_id = format_auto_rule_id(next_rule_seq)
+                new_rule_ids.append(rule_id)
+                new_rule_seqs.append(next_rule_seq)
                 next_rule_seq += 1
 
             action = f"Atualizar {rule_id}" if updating_existing else f"Criar {rule_id}"
@@ -317,8 +316,11 @@ class ReportPrivilegeGenerator:
                     total_links += 1
             lines.append("")
 
-        lines.append("COMMIT")
+        lines.extend(transaction_end())
         lines.append("")
+        insert_lines_at(lines, guard_index, id_collision_guard("SYS_RULES", rules_pk, new_rule_ids, "regra"))
+        if new_rule_seqs:
+            reserve_rule_sequence(max(new_rule_seqs))
         lines.append(f"-- Total de relatorios em SYS_RULES_TRANSACT: {total_routines}")
         lines.append(f"-- Total de vinculos em SYS_RULES_USR_RULES: {total_links}")
         lines.append("-- ATENCAO: Verifique os valores antes de executar em producao!")

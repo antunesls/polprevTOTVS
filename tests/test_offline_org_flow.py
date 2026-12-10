@@ -209,8 +209,6 @@ class OrganizationalDashboardFlowTest(unittest.TestCase):
                   patch("src.html_report.generate_cluster_html") as cluster_helper, \
                   patch("src.department_html_report.generate_department_html") as dept_helper, \
                   patch("src.html_admin.generate_admin_html") as admin_helper, \
-                  patch("src.html_kanban.generate_kanban_html") as kanban_helper, \
-                  patch("src.html_tree.generate_tree_html") as tree_helper, \
                   patch("webbrowser.open"), \
                   patch("run.generate_department_validation_reports") as validation_helper:
                 mock_get_connection.return_value.__enter__.return_value = object()
@@ -222,8 +220,6 @@ class OrganizationalDashboardFlowTest(unittest.TestCase):
                 cluster_helper.assert_not_called()
                 dept_helper.assert_not_called()
                 validation_helper.assert_not_called()
-                kanban_helper.assert_not_called()
-                tree_helper.assert_not_called()
 
     def test_main_menu_option_triggers_department_validation_report(self):
         with patch("run.cfg.PRIVILEGE_MODE", "organizational_layer"), \
