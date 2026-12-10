@@ -360,6 +360,18 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
+### Testes de integração com SQL Server
+
+`tests/test_sqlserver_integration.py` executa os scripts gerados (e os rollbacks) num SQL Server de verdade. O teste cria um banco descartável `polprev_it_<aleatório>` com a estrutura das tabelas do Protheus (tipos, defaults, `R_E_C_N_O_` identity, índices únicos) e o apaga no final. **Nunca usa o banco do `config_user.json`.** Ele só roda quando `POLPREV_IT_SERVER` está definida:
+
+```powershell
+$env:POLPREV_IT_SERVER = "localhost"      # autenticação do Windows
+# ou: $env:POLPREV_IT_UID = "sa"; $env:POLPREV_IT_PWD = "..."
+python -m pytest -q tests/test_sqlserver_integration.py
+```
+
+No GitHub Actions, o job `sqlserver` sobe um SQL Server 2022 em container e roda esses testes a cada push.
+
 ### Menu interativo
 
 ```

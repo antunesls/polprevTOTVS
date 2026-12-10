@@ -29,3 +29,58 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Rodar testes
         run: python -m pytest -q
+
+  sqlserver:
+    # Executa os scripts gerados num SQL Server 2022 real (banco descartavel criado pelo teste).
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          # Senha de um container efemero de CI, sem nenhum dado.
+          MSSQL_SA_PASSWORD: "Polprev_IT_ci1!"
+        ports:
+          - 1433:1433
+    env:
+      POLPREV_IT_SERVER: "localhost,1433"
+      POLPREV_IT_UID: sa
+      POLPREV_IT_PWD: "Polprev_IT_ci1!"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Driver ODBC 18
+        run: |
+          if ! odbcinst -q -d 2>/dev/null | grep -q "ODBC Driver 18 for SQL Server"; then
+            . /etc/os-release
+            curl -sSL -o /tmp/packages-microsoft-prod.deb "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb"
+            sudo dpkg -i /tmp/packages-microsoft-prod.deb
+            sudo apt-get update
+            sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 unixodbc-dev
+          fi
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements-dev.txt
+      - name: Aguardar SQL Server
+        run: |
+          python - <<'PY'
+          import os, time, pyodbc
+          conn_str = ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost,1433;DATABASE=master;"
+                      f"UID=sa;PWD={os.environ['POLPREV_IT_PWD']};TrustServerCertificate=yes;")
+          for attempt in range(60):
+              try:
+                  pyodbc.connect(conn_str, timeout=5).close()
+                  print("SQL Server pronto")
+                  break
+              except pyodbc.Error:
+                  time.sleep(2)
+          else:
+              raise SystemExit("SQL Server nao respondeu")
+          PY
+      - name: Testes de integracao
+        run: python -m pytest -q tests/test_sqlserver_integration.py -rxs

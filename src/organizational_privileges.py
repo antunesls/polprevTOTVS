@@ -1631,6 +1631,13 @@ def generate_delta_sql(inventory, schema, empresa_name, conn=None, return_rollba
                         insert_cols.append(fet_menudef)
                         insert_vals.append(_sanitize(feat.get("menu_def", "")))
                     lines.append(f"-- {_cm(rt_code)} | {_cm(feat.get('feature', ''))}")
+                    if action == "COMPLEMENTAR" and fet_rul and fet_func and fet_feat:
+                        # Regra existente: nao duplica a feature se o delta for executado de novo.
+                        where = (
+                            f"{fet_rul} = {_sanitize(new_rule_id)} AND {fet_func} = {_sanitize(rt_code)} "
+                            f"AND {fet_feat} = {_sanitize(feat.get('feature', ''))} AND D_E_L_E_T_ = ' '"
+                        )
+                        lines.append(f"IF NOT EXISTS (SELECT 1 FROM SYS_RULES_FEATURES WHERE {where})")
                     lines.append(f"INSERT INTO SYS_RULES_FEATURES ({', '.join(insert_cols)})")
                     lines.append(f"VALUES ({', '.join(insert_vals)});")
                     feat_item += 1
