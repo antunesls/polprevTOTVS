@@ -153,25 +153,14 @@ def run_clean_privileges():
     info(f"  2. Execute {cfg.EMPRESA_NAME}_organizacional.sql")
 
 
-def _latest_output_file(patterns):
-    candidates = []
-    for pattern in patterns:
-        for path in glob.glob(os.path.join(OUTPUT_DIR, pattern)):
-            if os.path.isfile(path):
-                candidates.append(path)
-    if not candidates:
-        return None
-    return max(candidates, key=os.path.getmtime)
-
-
 def _default_telemetry_metrics_path():
-    latest = _latest_output_file(["telemetria_*.json", "metrics_*.json"])
-    return latest or os.path.join(OUTPUT_DIR, "metrics.json")
+    from src.telemetry_analyzer import default_metrics_path
+    return default_metrics_path(OUTPUT_DIR)
 
 
 def _default_telemetry_export_path():
-    latest = _latest_output_file(["JSON_*.json"])
-    return latest or os.path.join(OUTPUT_DIR, "export.json")
+    from src.telemetry_analyzer import default_export_path
+    return default_export_path(OUTPUT_DIR)
 
 
 def run_telemetry_analysis():

@@ -52,12 +52,12 @@ Ferramenta para mapear os acessos de um usuário do Protheus ERP, listando menus
 
 ### Analise de telemetria
 
-A ferramenta pode confrontar um arquivo de telemetria de rotinas com o export offline de usuarios/acessos. O arquivo usado como exemplo e `output/metrics.json`; apesar da extensao, o conteudo segue o formato Prometheus text.
+A ferramenta pode confrontar um arquivo de telemetria de rotinas com o export offline de usuarios/acessos. Por padrao e usado o arquivo de telemetria mais recente em `output/` (`telemetria_*.json`, `metrics_*.json` ou `metrics.json`); apesar da extensao, o conteudo segue o formato Prometheus text.
 
 Entradas padrao:
 
-- `output/metrics.json`: metricas `protheus_routine_calls_total` e `protheus_routine_user_calls_total`.
-- `output/export.json`: export das tabelas Protheus para montar os acessos efetivos dos usuarios.
+- Telemetria (`output/telemetria_*.json`, `output/metrics_*.json` ou `output/metrics.json`, o mais recente): metricas `protheus_routine_calls_total` e `protheus_routine_user_calls_total`.
+- Export (`output/JSON_*.json` ou `output/export.json`, o mais recente): export das tabelas Protheus para montar os acessos efetivos dos usuarios.
 
 Saidas geradas:
 
@@ -79,14 +79,14 @@ Alem das listas de auditoria, a analise gera um bloco `statistics` no JSON e sec
 
 O dashboard HTML embute o Chart.js (arquivo `src/assets/chart.umd.min.js`) para funcionar offline, com filtro interativo por departamento e busca por usuario. Se o asset local estiver ausente na geracao, o HTML cai para o Chart.js via CDN.
 
-Quando `output/metrics.json` existir, a criacao de regras e privilegios passa a usar a telemetria como filtro ativo: rotinas sem chamadas na telemetria sao removidas dos scripts de regras (`SYS_RULES_FEATURES` e `SYS_RULES_TRANSACT`) e dos calculos organizacionais de Tiers. O corte padrao e `min_calls = 1`, ou seja, uma rotina precisa ter pelo menos uma chamada registrada para entrar em nova regra.
+Quando existir um arquivo de telemetria em `output/` (mesma regra de busca acima), a criacao de regras e privilegios passa a usar a telemetria como filtro ativo: rotinas sem chamadas na telemetria sao removidas dos scripts de regras (`SYS_RULES_FEATURES` e `SYS_RULES_TRANSACT`) e dos calculos organizacionais de Tiers. O corte padrao e `min_calls = 1`, ou seja, uma rotina precisa ter pelo menos uma chamada registrada para entrar em nova regra.
 
 ### Geracao de privilegios somente por telemetria
 
 Alem do filtro, o Wizard de Mapeamento (opcao 1) oferece na etapa **Fonte das rotinas** a escolha entre:
 
 - `M` — **Menu atribuido** (comportamento padrao): as rotinas vem do menu/perfis atribuidos ao usuario, e a telemetria apenas filtra rotinas sem uso.
-- `T` — **Somente telemetria**: a lista de rotinas de cada usuario e construida a partir do uso real registrado nas metricas (`protheus_routine_user_calls_total`), sem consultar o menu atribuido. O arquivo de metricas e perguntado em seguida (default `output/metrics.json`).
+- `T` — **Somente telemetria**: a lista de rotinas de cada usuario e construida a partir do uso real registrado nas metricas (`protheus_routine_user_calls_total`), sem consultar o menu atribuido. O arquivo de metricas e perguntado em seguida (default: o arquivo de telemetria mais recente em `output/`).
 
 Na fonte `T`, cada rotina usada pelo usuario (corte fixo `min_calls = 1`) entra no report com `effective_access = PERMITIDO` (o uso real e a evidencia do acesso) e as features sao resolvidas assim:
 

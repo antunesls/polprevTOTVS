@@ -15,6 +15,37 @@ METRIC_RE = re.compile(r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)\{(?P<labels>.*)\}\s
 LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 
 
+METRICS_FILE_PATTERNS = ["telemetria_*.json", "metrics_*.json", "metrics.json"]
+EXPORT_FILE_PATTERNS = ["JSON_*.json", "export.json"]
+DEFAULT_METRICS_FILENAME = "metrics.json"
+DEFAULT_EXPORT_FILENAME = "export.json"
+
+
+def latest_file(directory, patterns):
+    """Arquivo mais recente (por data de modificacao) que casa com algum padrao."""
+    import glob
+
+    candidates = [
+        path
+        for pattern in patterns
+        for path in glob.glob(os.path.join(directory, pattern))
+        if os.path.isfile(path)
+    ]
+    return max(candidates, key=os.path.getmtime) if candidates else None
+
+
+def default_metrics_path(output_dir=None):
+    """Telemetria mais recente em output/ (telemetria_*.json, metrics_*.json) ou metrics.json."""
+    directory = output_dir or OUTPUT_DIR
+    return latest_file(directory, METRICS_FILE_PATTERNS) or os.path.join(directory, DEFAULT_METRICS_FILENAME)
+
+
+def default_export_path(output_dir=None):
+    """Export de usuarios/acessos mais recente em output/ (JSON_*.json) ou export.json."""
+    directory = output_dir or OUTPUT_DIR
+    return latest_file(directory, EXPORT_FILE_PATTERNS) or os.path.join(directory, DEFAULT_EXPORT_FILENAME)
+
+
 def normalize_routine_code(value):
     text = str(value or "").strip().upper()
     if text.endswith("()"):

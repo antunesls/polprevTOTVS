@@ -65,7 +65,7 @@
 
 **Steps:**
 1. Adicionar pergunta no wizard organizacional: usar telemetria para filtrar regras?
-2. Usar default `output/metrics.json` quando existir.
+2. Usar default `output/metrics.json` (hoje: a telemetria mais recente em `output/`) quando existir.
 3. Aplicar filtro nos `all_reports` antes de Tiers 1-4 e antes da geracao SQL.
 4. Exibir resumo de rotinas removidas.
 

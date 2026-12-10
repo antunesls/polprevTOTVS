@@ -72,7 +72,10 @@ def _prefix_domain_label(prefix):
 
 
 def _load_routine_user_metrics():
-    metrics_path = os.path.join(OUTPUT_DIR, "metrics.json")
+    # Mesmo arquivo que o run.py usa: a telemetria mais recente em output/.
+    from src.telemetry_analyzer import default_metrics_path
+
+    metrics_path = default_metrics_path(OUTPUT_DIR)
     if not os.path.exists(metrics_path):
         return None
     try:
