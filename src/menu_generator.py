@@ -3,7 +3,7 @@ import os
 
 from src.config import OUTPUT_DIR
 from src.discovery import column_exists, column_max_length, get_columns_list
-from src.sql_utils import get_max_id, id_collision_guard, insert_lines_at, sql_literal, transaction_begin, transaction_end
+from src.sql_utils import RollbackPlan, get_max_id, id_collision_guard, insert_lines_at, rollback_path_for, sql_literal, transaction_begin, transaction_end
 from src.diagnostics import report_failure
 
 
@@ -12,6 +12,7 @@ class CanonicalMenuGenerator:
         self.reports = reports or []
         self.schema = schema
         self.conn = conn
+        self.rollback_sql = None
 
     def _sanitize(self, value):
         return sql_literal(value)
@@ -110,6 +111,8 @@ class CanonicalMenuGenerator:
         lines.extend(transaction_begin())
         guard_index = len(lines)
         planned_ids = {"MPMENU_MENU": [], "MPMENU_ITEM": [], "MPMENU_FUNCTION": []}
+        menu_names = {}
+        function_codes = {}
 
         m_pk = self._resolve_col("MPMENU_MENU", ["M_ID", "ID"])
         m_name = self._resolve_col("MPMENU_MENU", ["M_NAME", "NAME"])
@@ -154,6 +157,7 @@ class CanonicalMenuGenerator:
             else:
                 menu_id = seq_menu
             planned_ids["MPMENU_MENU"].append(menu_id)
+            menu_names[menu_id] = module_data["menu_name"]
             menu_name = module_data["menu_name"]
 
             lines.append(f"-- Modulo {module_name}")
@@ -169,6 +173,7 @@ class CanonicalMenuGenerator:
                     else:
                         new_func_id = seq_func
                     planned_ids["MPMENU_FUNCTION"].append(new_func_id)
+                    function_codes[new_func_id] = routine_code
                     existing_functions[routine_code] = new_func_id
                     lines.extend(self._build_insert_function_lines(new_func_id, routine_code, f_pk, f_func))
 
@@ -204,6 +209,33 @@ class CanonicalMenuGenerator:
         guards.extend(id_collision_guard("MPMENU_ITEM", i_pk, planned_ids["MPMENU_ITEM"], "item de menu"))
         guards.extend(id_collision_guard("MPMENU_FUNCTION", f_pk, planned_ids["MPMENU_FUNCTION"], "funcao de menu"))
         insert_lines_at(lines, guard_index, guards)
+
+        plan = RollbackPlan(f"menus canonicos por modulo (vinculos: {link_mode})")
+        for menu_id, name in menu_names.items():
+            plan.add_name_guard("MPMENU_MENU", m_pk, menu_id, m_name, name)
+        for func_id, code in function_codes.items():
+            plan.add_name_guard("MPMENU_FUNCTION", f_pk, func_id, f_func, code)
+        plan.add_delete("MPMENU_I18N", n_parent, planned_ids["MPMENU_ITEM"])
+        plan.add_delete("MPMENU_ITEM", i_pk, planned_ids["MPMENU_ITEM"])
+        plan.add_delete("MPMENU_FUNCTION", f_pk, planned_ids["MPMENU_FUNCTION"])
+        plan.add_delete("MPMENU_MENU", m_pk, planned_ids["MPMENU_MENU"])
+        if u_usr and u_mod:
+            statements = []
+            for module_name in sorted(catalog.keys()):
+                ids = ", ".join(self._sanitize(u) for u in catalog[module_name]["user_ids"])
+                if ids:
+                    statements.append(f"DELETE FROM SYS_USR_MODULE WHERE {u_mod} = {self._sanitize(module_name)} AND {u_usr} IN ({ids});")
+            if statements:
+                if link_mode == "replace":
+                    description = (
+                        "Vinculos SYS_USR_MODULE: o modo replace APAGOU os vinculos anteriores destes usuarios/modulos "
+                        "e eles nao podem ser restaurados por este script. Os comandos abaixo removem os vinculos "
+                        "criados; restaure os antigos a partir de um backup"
+                    )
+                else:
+                    description = "Vinculos SYS_USR_MODULE criados com IF NOT EXISTS: remova apenas os que nao existiam antes"
+                plan.add_manual(description, statements)
+        self.rollback_sql = plan.render()
         return "\n".join(lines)
 
     def _build_insert_menu_lines(self, menu_id, menu_name, module_name, m_pk, m_name, m_module, m_del):
@@ -338,4 +370,7 @@ class CanonicalMenuGenerator:
         filepath = os.path.join(OUTPUT_DIR, filename)
         with open(filepath, "w", encoding="utf-8") as file_handle:
             file_handle.write(sql_content)
+        if self.rollback_sql:
+            with open(rollback_path_for(filepath), "w", encoding="utf-8") as rollback_file:
+                rollback_file.write(self.rollback_sql)
         return filepath

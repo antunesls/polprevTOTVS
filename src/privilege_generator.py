@@ -4,12 +4,14 @@ import os
 import src.config as cfg
 from src.config import OUTPUT_DIR
 from src.sql_utils import (
+    RollbackPlan,
     get_max_id,
     id_collision_guard,
     insert_lines_at,
     max_auto_rule_sequence,
     next_rule_sequence,
     reserve_rule_sequence,
+    rollback_path_for,
     sql_literal,
     transaction_begin,
     transaction_end,
@@ -65,10 +67,30 @@ def build_negation_group_section(resolve_col, sanitize, user_ids):
     return lines
 
 
+def negation_group_rollback(resolve_col, sanitize, user_ids):
+    """Comandos (para revisao manual) que desfazem os vinculos ao grupo de negacao *."""
+    usr_col = resolve_col("SYS_USR_GROUPS", ["USR_ID", "USG_USR_ID", "USG_USER_ID"])
+    grp_col = resolve_col("SYS_USR_GROUPS", ["USR_GRUPO", "USG_GRP_ID", "GRP_ID", "USG_GROUP_ID"])
+    if not usr_col or not grp_col:
+        return None
+    unique_ids = sorted({str(u).strip() for u in (user_ids or []) if u is not None and str(u).strip()})
+    if not unique_ids:
+        return None
+    statements = [
+        f"DELETE FROM SYS_USR_GROUPS WHERE {usr_col} = {sanitize(user_id)} AND {grp_col} = '*';"
+        for user_id in unique_ids
+    ]
+    return (
+        "Vinculos ao grupo de negacao *: remova apenas os usuarios que NAO estavam no grupo antes do script",
+        statements,
+    )
+
+
 class PrivilegeGenerator:
     def __init__(self, report, schema):
         self.report = report
         self.schema = schema
+        self.rollback_sql = None
 
     def _sanitize(self, value):
         return sql_literal(value)
@@ -221,6 +243,20 @@ class PrivilegeGenerator:
         lines.append("")
         insert_lines_at(lines, guard_index, id_collision_guard("SYS_RULES", rules_pk, [new_rule_id], "regra"))
         reserve_rule_sequence(new_rule_seq)
+
+        plan = RollbackPlan(f"privilegios do usuario {self.report['user']} (regra {new_rule_id})")
+        plan.add_new_rules([(new_rule_id, rule_name)], {
+            "rules_pk": rules_pk,
+            "rules_name": rules_name,
+            "usr_rul": self._resolve_col("SYS_RULES_USR_RULES", ["USR_RL_ID", "RUL_ID", "URR_RUL_ID", "RUR_RUL_ID"]),
+            "fet_rul": fet_rul,
+            "trn_rul": trn_rul,
+        })
+        if cfg.LINK_NEGATION_GROUP:
+            manual = negation_group_rollback(self._resolve_col, self._sanitize, [self.report.get("user_id")])
+            if manual:
+                plan.add_manual(*manual)
+        self.rollback_sql = plan.render()
         lines.append(f"-- Total de INSERTs gerados em SYS_RULES_FEATURES: {generated_count}")
         lines.append("-- ATENCAO: Verifique os valores antes de executar em producao!")
 
@@ -231,6 +267,9 @@ class PrivilegeGenerator:
         filepath = os.path.join(OUTPUT_DIR, filename)
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(sql_content)
+        if self.rollback_sql:
+            with open(rollback_path_for(filepath), "w", encoding="utf-8") as f:
+                f.write(self.rollback_sql)
         return filepath
 
     def _resolve_col(self, table, candidates):

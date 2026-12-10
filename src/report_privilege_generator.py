@@ -5,11 +5,13 @@ from src.config import OUTPUT_DIR
 from src.discovery import column_exists, column_max_length
 from src.privilege_generator import format_auto_rule_id
 from src.sql_utils import (
+    RollbackPlan,
     id_collision_guard,
     insert_lines_at,
     max_auto_rule_sequence,
     next_rule_sequence,
     reserve_rule_sequence,
+    rollback_path_for,
     sql_literal,
     transaction_begin,
     transaction_end,
@@ -147,6 +149,7 @@ class ReportPrivilegeGenerator:
         self.reports = reports or []
         self.schema = schema
         self.conn = conn
+        self.rollback_sql = None
 
     def _sanitize(self, value):
         return sql_literal(value)
@@ -226,6 +229,8 @@ class ReportPrivilegeGenerator:
         guard_index = len(lines)
         new_rule_ids = []
         new_rule_seqs = []
+        new_rules = []
+        updated_rules = []
 
         rules_pk = self._resolve_col("SYS_RULES", ["RL__ID", "RUL_ID", "ID"])
         rules_name = self._resolve_col("SYS_RULES", ["RL__CODIGO", "RUL_NAME", "NAME", "RULES_NAME"])
@@ -257,10 +262,17 @@ class ReportPrivilegeGenerator:
             if not updating_existing:
                 rule_id = format_auto_rule_id(next_rule_seq)
                 new_rule_ids.append(rule_id)
+                new_rules.append((rule_id, rule_name))
                 new_rule_seqs.append(next_rule_seq)
                 next_rule_seq += 1
 
             action = f"Atualizar {rule_id}" if updating_existing else f"Criar {rule_id}"
+            if updating_existing:
+                updated_rules.append((
+                    rule_id, rule_name,
+                    sorted(catalog[domain]["routines"].keys()),
+                    list(catalog[domain]["user_ids"]),
+                ))
             lines.append(f"-- Modulo {domain} | Regra {rule_name} | {action}")
             insert_cols = []
             insert_vals = []
@@ -326,6 +338,28 @@ class ReportPrivilegeGenerator:
         insert_lines_at(lines, guard_index, id_collision_guard("SYS_RULES", rules_pk, new_rule_ids, "regra"))
         if new_rule_seqs:
             reserve_rule_sequence(max(new_rule_seqs))
+
+        plan = RollbackPlan("privilegios de relatorios por modulo")
+        plan.add_new_rules(new_rules, {
+            "rules_pk": rules_pk, "rules_name": rules_name,
+            "usr_rul": usr_rul_col, "trn_rul": trn_rul,
+            "fet_rul": self._resolve_col("SYS_RULES_FEATURES", ["RL__ID", "FET_RUL_ID", "RUL_ID", "RFE_RUL_ID"]),
+        })
+        for rule_id, rule_name, routines, user_ids in updated_rules:
+            statements = []
+            if trn_rul and trn_func and routines:
+                codes = ", ".join(self._sanitize(code) for code in routines)
+                statements.append(f"DELETE FROM SYS_RULES_TRANSACT WHERE {trn_rul} = {self._sanitize(rule_id)} AND {trn_func} IN ({codes});")
+            if usr_col and usr_rul_col and user_ids:
+                ids = ", ".join(self._sanitize(u) for u in user_ids)
+                statements.append(f"DELETE FROM SYS_RULES_USR_RULES WHERE {usr_rul_col} = {self._sanitize(rule_id)} AND {usr_col} IN ({ids});")
+            if statements:
+                plan.add_manual(
+                    f"Regra existente {rule_name} ({rule_id}) recebeu relatorios/vinculos com IF NOT EXISTS: "
+                    "remova apenas os que nao existiam antes do script",
+                    statements,
+                )
+        self.rollback_sql = plan.render()
         lines.append(f"-- Total de relatorios em SYS_RULES_TRANSACT: {total_routines}")
         lines.append(f"-- Total de vinculos em SYS_RULES_USR_RULES: {total_links}")
         lines.append("-- ATENCAO: Verifique os valores antes de executar em producao!")
@@ -336,4 +370,7 @@ class ReportPrivilegeGenerator:
         filepath = os.path.join(OUTPUT_DIR, filename)
         with open(filepath, "w", encoding="utf-8") as file_handle:
             file_handle.write(sql_content)
+        if self.rollback_sql:
+            with open(rollback_path_for(filepath), "w", encoding="utf-8") as file_handle:
+                file_handle.write(self.rollback_sql)
         return filepath

@@ -9,17 +9,19 @@ from src.config import OUTPUT_DIR
 from src.discovery import column_exists
 from src.database import fetch_all, fetch_dicts
 from src.sql_utils import (
+    RollbackPlan,
     get_max_id,
     id_collision_guard,
     insert_lines_at,
     max_auto_rule_sequence,
     next_rule_sequence,
     reserve_rule_sequence,
+    rollback_path_for,
     sql_literal,
     transaction_begin,
     transaction_end,
 )
-from src.privilege_generator import build_negation_group_section, extract_auto_rule_sequence, format_auto_rule_id, save_report_json
+from src.privilege_generator import build_negation_group_section, negation_group_rollback, extract_auto_rule_sequence, format_auto_rule_id, save_report_json
 from src.tier3 import apply_department_canonicalization, build_department_common_routines, load_existing_rules, load_routine_linked_users, match_profile_to_existing_rules, normalize_tier3_sets, routine_code, routine_permissions
 from src.diagnostics import report_failure
 
@@ -1051,6 +1053,7 @@ class OrganizationalPrivilegeGenerator:
 
         self.new_rule_seq = next_rule_sequence(self._db_max_rule_sequence(rules_pk))
         self.new_rule_id = None
+        self._created_rules = []
         start_rule_seq = self.new_rule_seq
 
         fet_pk = self._resolve_col("SYS_RULES_FEATURES",
@@ -1247,7 +1250,21 @@ class OrganizationalPrivilegeGenerator:
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(sql_content)
 
+        plan = RollbackPlan(f"camada organizacional {self.empresa_name}")
+        plan.add_new_rules(self._created_rules, {
+            "rules_pk": rules_pk, "rules_name": rules_name,
+            "usr_rul": usr_rul_col, "fet_rul": fet_rul, "trn_rul": trn_rul,
+        })
+        if cfg.LINK_NEGATION_GROUP:
+            manual = negation_group_rollback(self._resolve_col, self._sanitize, list(login_to_user_id.values()))
+            if manual:
+                plan.add_manual(*manual)
+        rollback_path = rollback_path_for(filepath)
+        with open(rollback_path, "w", encoding="utf-8") as f:
+            f.write(plan.render())
+
         print(f"  {G}Script SQL salvo em: {B}{filepath}{R}")
+        print(f"  {D}Script de desfazer: {rollback_path}{R}")
         print(f"  {D}SQL gerado com sucesso:{R}")
         print(f"  {D}  - SYS_RULES: {total_rules} inserts{R}")
         print(f"  {D}  - SYS_RULES_FEATURES: {self._total_features} inserts{R}")
@@ -1274,6 +1291,8 @@ class OrganizationalPrivilegeGenerator:
         lines.append(f"INSERT INTO SYS_RULES ({', '.join(insert_cols)})")
         lines.append(f"VALUES ({', '.join(insert_vals)});")
         lines.append("")
+        if hasattr(self, "_created_rules"):
+            self._created_rules.append((self.new_rule_id, rule_name))
         self.new_rule_seq += 1
 
     def _append_features(self, lines, routine_name,
@@ -1382,7 +1401,7 @@ class OrganizationalPrivilegeGenerator:
             self._total_transacts += 1
 
 
-def generate_delta_sql(inventory, schema, empresa_name, conn=None):
+def generate_delta_sql(inventory, schema, empresa_name, conn=None, return_rollback=False):
     from src.discovery import column_exists
     from src.privilege_generator import extract_auto_rule_sequence, format_auto_rule_id
 
@@ -1424,12 +1443,14 @@ def generate_delta_sql(inventory, schema, empresa_name, conn=None):
     # Proximo ID livre: considera o banco (se houver conexao), os IDs ja
     # presentes no inventario e as reservas feitas nesta execucao.
     known_max = max_auto_rule_sequence(conn, "SYS_RULES", rules_pk) if conn else 0
-    for rule in rules:
+    for rule in list(rules) + list(deleted_bindings):
         rule_id_text = str(rule.get("rule_id") or "").strip().upper()
         if len(rule_id_text) == 6 and rule_id_text.startswith("A") and rule_id_text[1:].isdigit():
             known_max = max(known_max, int(rule_id_text[1:]))
     first_rule_seq = next_rule_sequence(known_max)
     rule_seq = first_rule_seq
+    created_rules = []
+    rollback = RollbackPlan(f"delta de regras {empresa_name}")
     feat_item = 1
     total_features = 0
     total_transacts = 0
@@ -1477,6 +1498,7 @@ def generate_delta_sql(inventory, schema, empresa_name, conn=None):
             if action == "CRIAR":
                 new_rule_id = format_auto_rule_id(rule_seq)
                 rule_seq += 1
+                created_rules.append((new_rule_id, rule.get("rule_name", "")))
                 insert_cols = []
                 insert_vals = []
                 if rules_pk:
@@ -1503,6 +1525,11 @@ def generate_delta_sql(inventory, schema, empresa_name, conn=None):
                     lines.append("-- IGNORADO: regra para complementar sem rule_id; revise o inventario")
                     lines.append("")
                     continue
+                _add_complement_rollback(rollback, rule, new_rule_id, {
+                    "fet_rul": fet_rul, "fet_func": fet_func, "fet_feat": fet_feat,
+                    "trn_rul": trn_rul, "trn_func": trn_func,
+                    "usr_usr": usr_usr_col, "usr_rul": usr_rul_col,
+                })
 
             for rt in rule.get("routines", []) or []:
                 rt_code = rt.get("routine", "")
@@ -1628,11 +1655,21 @@ def generate_delta_sql(inventory, schema, empresa_name, conn=None):
         lines.append("-- SOFT DELETES (vinculos removidos)")
         lines.append("-- ==============================================")
         lines.append("")
+        reverse_updates = []
         for bind in deleted_bindings:
             lines.extend(_soft_delete_binding_lines(bind, usr_usr_col, usr_rul_col))
             if lines[-1].startswith("UPDATE"):
                 total_deletes += 1
+                reverse_updates.append(
+                    lines[-1].replace("SET D_E_L_E_T_ = '*'", "SET D_E_L_E_T_ = ' '").replace("AND D_E_L_E_T_ = ' ';", "AND D_E_L_E_T_ = '*';")
+                )
         lines.append("")
+        if reverse_updates:
+            rollback.add_manual(
+                "Soft deletes de vinculos: reativa os vinculos removidos. Cuidado: tambem reativa vinculos "
+                "com o mesmo filtro que ja estavam excluidos antes do script",
+                reverse_updates,
+            )
 
     lines.extend(transaction_end())
     lines.append("")
@@ -1640,6 +1677,10 @@ def generate_delta_sql(inventory, schema, empresa_name, conn=None):
     insert_lines_at(lines, guard_index, id_collision_guard("SYS_RULES", rules_pk, planned_ids, "regra"))
     if planned_ids:
         reserve_rule_sequence(rule_seq - 1)
+    rollback.add_new_rules(created_rules, {
+        "rules_pk": rules_pk, "rules_name": rules_name,
+        "usr_rul": usr_rul_col, "fet_rul": fet_rul, "trn_rul": trn_rul,
+    })
     lines.append(f"-- Total de regras novas criadas: {rule_seq - first_rule_seq}")
     lines.append(f"-- Total de features inseridas: {total_features}")
     lines.append(f"-- Total de transacts inseridas: {total_transacts}")
@@ -1648,7 +1689,45 @@ def generate_delta_sql(inventory, schema, empresa_name, conn=None):
         lines.append(f"-- Total de soft deletes: {total_deletes}")
     lines.append("-- ATENCAO: Verifique os valores antes de executar em producao!")
 
-    return "\n".join(lines)
+    sql = "\n".join(lines)
+    if return_rollback:
+        return sql, rollback.render()
+    return sql
+
+
+def _add_complement_rollback(rollback, rule, rule_id, cols):
+    """Comandos comentados que desfazem os complementos de uma regra existente."""
+    statements = []
+    lit = sql_literal
+    for rt in rule.get("routines", []) or []:
+        code = rt.get("routine", "")
+        missing = [f for f in rt.get("features", []) or [] if f.get("status") == "FALTANTE"]
+        if not code or not missing:
+            continue
+        if cols["fet_rul"] and cols["fet_func"] and cols["fet_feat"]:
+            names = ", ".join(lit(f.get("feature", "")) for f in missing)
+            statements.append(
+                f"DELETE FROM SYS_RULES_FEATURES WHERE {cols['fet_rul']} = {lit(rule_id)} "
+                f"AND {cols['fet_func']} = {lit(code)} AND {cols['fet_feat']} IN ({names});"
+            )
+        if cols["trn_rul"] and cols["trn_func"]:
+            statements.append(
+                f"DELETE FROM SYS_RULES_TRANSACT WHERE {cols['trn_rul']} = {lit(rule_id)} AND {cols['trn_func']} = {lit(code)};"
+                "  (so se a rotina nao estava na regra antes)"
+            )
+    user_ids = [u.get("user_id", u.get("login", "")) for u in rule.get("users", []) or []]
+    user_ids = [u for u in user_ids if u]
+    if cols["usr_usr"] and cols["usr_rul"] and user_ids:
+        ids = ", ".join(lit(u) for u in user_ids)
+        statements.append(
+            f"DELETE FROM SYS_RULES_USR_RULES WHERE {cols['usr_rul']} = {lit(rule_id)} AND {cols['usr_usr']} IN ({ids});"
+            "  (so usuarios que nao estavam vinculados antes)"
+        )
+    if statements:
+        rollback.add_manual(
+            f"Complementos na regra existente {rule.get('rule_name', '')} ({rule_id})",
+            statements,
+        )
 
 
 def _soft_delete_binding_lines(bind, usr_usr_col, usr_rul_col):

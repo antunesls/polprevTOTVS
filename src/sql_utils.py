@@ -136,3 +136,105 @@ def reserve_rule_sequence(last_used_seq):
 def reset_rule_sequence_reservations():
     global _reserved_rule_seq
     _reserved_rule_seq = 0
+
+
+def rollback_path_for(sql_path):
+    """Caminho do script de desfazer: <nome>_rollback.sql ao lado do script original."""
+    base, ext = sql_path.rsplit(".", 1) if "." in sql_path else (sql_path, "sql")
+    return f"{base}_rollback.{ext}"
+
+
+class RollbackPlan:
+    """Acumula o que um script cria para gerar o script de desfazer.
+
+    So entra na parte automatica o que o script criou com ID novo (regras e
+    itens de menu). Antes de apagar, o rollback confere que cada ID ainda tem
+    o nome que o script gravou: se o script original abortou porque o ID ja
+    pertencia a outra regra, o rollback aborta em vez de apagar a regra alheia.
+
+    Alteracoes em dados que ja existiam (vinculos IF NOT EXISTS, complementos,
+    soft deletes, vinculos substituidos) entram como comandos comentados para
+    revisao manual, porque o script nao sabe como estavam antes.
+    """
+
+    def __init__(self, title):
+        self.title = title
+        self.guards = []      # (table, pk_col, id, name_col, expected_name)
+        self.deletes = []     # (table, key_col, ids), executados na ordem
+        self.manual = []      # (descricao, [comandos sugeridos])
+
+    def add_name_guard(self, table, pk_col, row_id, name_col, expected_name):
+        if table and pk_col and name_col and row_id is not None:
+            self.guards.append((table, pk_col, row_id, name_col, expected_name))
+
+    def add_delete(self, table, key_col, ids):
+        ids = [i for i in (ids or []) if i is not None and str(i).strip()]
+        if table and key_col and ids:
+            self.deletes.append((table, key_col, ids))
+
+    def add_new_rules(self, rules, cols):
+        """rules: [(rule_id, rule_name)]; cols: rules_pk, rules_name, usr_rul, fet_rul, trn_rul."""
+        rules = [(rid, name) for rid, name in rules or [] if rid]
+        if not rules or not cols.get("rules_pk"):
+            return
+        for rule_id, rule_name in rules:
+            self.add_name_guard("SYS_RULES", cols["rules_pk"], rule_id, cols.get("rules_name"), rule_name)
+        ids = [rid for rid, _ in rules]
+        self.add_delete("SYS_RULES_USR_RULES", cols.get("usr_rul"), ids)
+        self.add_delete("SYS_RULES_FEATURES", cols.get("fet_rul"), ids)
+        self.add_delete("SYS_RULES_TRANSACT", cols.get("trn_rul"), ids)
+        self.add_delete("SYS_RULES", cols["rules_pk"], ids)
+
+    def add_manual(self, description, statements=()):
+        self.manual.append((description, list(statements)))
+
+    def is_empty(self):
+        return not self.deletes and not self.manual
+
+    def render(self):
+        lines = [
+            "-- ==============================================",
+            f"-- ROLLBACK: {' '.join(str(self.title).split())}",
+            "-- Desfaz o que o script original criou com IDs novos.",
+            "-- Execute somente se o script original foi executado com sucesso.",
+            "-- ==============================================",
+            "",
+        ]
+        if self.deletes:
+            lines.extend(transaction_begin())
+            if self.guards:
+                lines.append("-- Trava: cada ID ainda deve ter o nome criado pelo script original")
+                message = (
+                    "polprevTOTVS rollback: um ID nao tem mais o nome criado pelo script original; "
+                    "nada foi apagado. Revise manualmente."
+                )
+                for table, pk_col, row_id, name_col, expected in self.guards:
+                    lines.append(
+                        f"IF EXISTS (SELECT 1 FROM {table} WHERE {pk_col} = {sql_literal(row_id)} "
+                        f"AND {name_col} <> {sql_literal(expected)})"
+                    )
+                    lines.append(f"    THROW 50002, {sql_literal(message)}, 1;")
+                lines.append("")
+            for table, key_col, ids in self.deletes:
+                chunk_size = 500
+                for start in range(0, len(ids), chunk_size):
+                    values = ", ".join(sql_literal(v) for v in ids[start:start + chunk_size])
+                    lines.append(f"DELETE FROM {table} WHERE {key_col} IN ({values});")
+            lines.append("")
+            lines.extend(transaction_end())
+            lines.append("")
+        else:
+            lines.append("-- Nada criado com ID novo: nao ha remocao automatica.")
+            lines.append("")
+        if self.manual:
+            lines.append("-- ==============================================")
+            lines.append("-- NAO REVERTIDO AUTOMATICAMENTE (revise antes de executar)")
+            lines.append("-- O script original alterou dados que podiam existir antes dele.")
+            lines.append("-- Os comandos abaixo estao comentados de proposito.")
+            lines.append("-- ==============================================")
+            for description, statements in self.manual:
+                lines.append("")
+                lines.append(f"-- {' '.join(str(description).split())}")
+                for statement in statements:
+                    lines.append(f"-- {' '.join(str(statement).split())}")
+        return "\n".join(lines) + "\n"

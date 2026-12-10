@@ -19,7 +19,7 @@ import src.config as cfg
 from src.user_mapper import UserMapper
 from src.menu_generator import CanonicalMenuGenerator
 from src.privilege_generator import PrivilegeGenerator, save_report_json
-from src.sql_utils import max_auto_rule_sequence, next_rule_sequence
+from src.sql_utils import max_auto_rule_sequence, next_rule_sequence, rollback_path_for
 from src.report_privilege_generator import ReportPrivilegeGenerator, collect_report_routines, extract_report_routines
 from src.dashboard import generate_html
 from src.department_validation_report import generate_department_validation_reports
@@ -256,7 +256,7 @@ def run_delta_sql_from_adjusted_json(json_path=None):
     try:
         with get_connection() as conn:
             schema = discover_columns_for_tables(SCHEMA_TABLES, conn)
-            sql = generate_delta_sql(inventory, schema, empresa, conn=conn)
+            sql, rollback_sql = generate_delta_sql(inventory, schema, empresa, conn=conn, return_rollback=True)
     except Exception as e:
         fail(str(e))
         return None
@@ -266,7 +266,11 @@ def run_delta_sql_from_adjusted_json(json_path=None):
     sql_path = os.path.join(OUTPUT_DIR, f"{safe_name}_delta.sql")
     with open(sql_path, "w", encoding="utf-8") as f:
         f.write(sql)
+    rollback_path = rollback_path_for(sql_path)
+    with open(rollback_path, "w", encoding="utf-8") as f:
+        f.write(rollback_sql)
     success(f"Script delta salvo em: {C['bold']}{sql_path}{C['reset']}")
+    info(f"Script de desfazer: {rollback_path}")
     rules = inventory.get("rules", [])
     info(f"Regras no JSON: {len(rules)} | Vinculos removidos: {len(inventory.get('deleted_bindings') or [])}")
     return sql_path
@@ -1741,6 +1745,7 @@ def run_generate_privileges(report, schema, login, rule_name=None):
 
     ok()
     success(f"Script SQL salvo em: {C['bold']}{sql_path}{C['reset']}")
+    info(f"Script de desfazer: {rollback_path_for(sql_path)}")
 
     routines_count = len(report_for_sql.get("routines_summary", []))
     routines_with_priv = sum(1 for r in report_for_sql.get("routines_summary", []) if r.get("has_explicit_privilege"))
@@ -1779,6 +1784,7 @@ def run_generate_canonical_menus(reports, schema, filename="canonical_menus.sql"
     sql_path = generator.save_sql(sql, filename)
     ok()
     success(f"Script de menus salvo em: {C['bold']}{sql_path}{C['reset']}")
+    info(f"Script de desfazer: {rollback_path_for(sql_path)}")
 
 
 def _generate_report_privileges(all_reports, schema, conn):
@@ -1796,6 +1802,7 @@ def _generate_report_privileges(all_reports, schema, conn):
 
     ok()
     success(f"Script de privilegios de relatorios salvo em: {C['bold']}{sql_path}{C['reset']}")
+    info(f"Script de desfazer: {rollback_path_for(sql_path)}")
     print()
     print(f"  {C['cyan']}{'─' * 45}{C['reset']}")
     print(f"  Modulos/dominios ............... {C['green']}{len(catalog)}{C['reset']}")
@@ -1953,6 +1960,7 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
                                 sql = generator.generate_sql(default_rule)
                                 sql_path = generator.save_sql(sql, f"{login}_privileges.sql")
                                 info(f"  Script SQL: {sql_path}")
+                                info(f"  Desfazer:   {rollback_path_for(sql_path)}")
 
                         if gen_dash:
                             html_path = generate_html(json_path)
@@ -1992,6 +2000,7 @@ def run_batch(choice=None, gen_priv=False, rule_name="", gen_dash=False, gen_men
                             sql = generator.generate_sql(default_rule)
                             sql_path = generator.save_sql(sql, f"{login}_privileges.sql")
                             info(f"  Script SQL: {sql_path}")
+                            info(f"  Desfazer:   {rollback_path_for(sql_path)}")
 
                         if gen_dash:
                             html_path = generate_html(json_path)

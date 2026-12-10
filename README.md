@@ -442,6 +442,16 @@ Todos os scripts (`*_privileges.sql`, `*_organizacional.sql`, `relatorios_privil
 - **Escape de texto**: aspas simples são duplicadas, também no SQL gerado pelo navegador. Quebras de linha em nomes não escapam dos comentários `--`.
 - **Soft delete restrito**: a remoção de vínculo sempre filtra pela regra (`USR_RL_ID`) e, se informado, pelo usuário. Nunca remove todos os vínculos de um usuário.
 
+### Script de desfazer (`*_rollback.sql`)
+
+Cada script é gravado junto de um `<nome>_rollback.sql` (ex.: `usr001_privileges_rollback.sql`, `EMPRESA_organizacional_rollback.sql`, `canonical_menus_rollback.sql`). O rollback:
+
+- **Apaga o que o script criou com ID novo**: regras novas com suas features, transações e vínculos, além de menus, itens, funções e traduções novos do menu canônico.
+- **Confere o nome de cada ID antes de apagar**: se o ID não tiver mais o nome que o script gravou (por exemplo, quando o script original abortou porque o ID já era de outra regra), o rollback aborta sem apagar nada.
+- **Não reverte sozinho** o que alterou dados que podiam existir antes. Isso inclui vínculos ao grupo `*`, complementos em regras existentes, soft deletes e o modo *replace* dos vínculos de menu, que apaga os vínculos anteriores. Esses casos aparecem no fim do arquivo como comandos **comentados**, para revisão manual.
+
+Execute o rollback apenas se o script original tiver sido executado com sucesso.
+
 ### SQL a partir do Admin Panel
 
 O botão **SQL** do Admin Panel gera uma prévia no navegador. Para o script final, salve o JSON (`regras_ajustadas.json`) e use **Ferramentas → 5. SQL das regras ajustadas (JSON)**. Esse fluxo:
