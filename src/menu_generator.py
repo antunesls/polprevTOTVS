@@ -1,369 +1,365 @@
+"""Gera menus canonicos por modulo no formato do Protheus (MPMENU_*).
+
+Estrutura reproduzida dos menus personalizados (M_DEFAULT = '2') de uma base Protheus:
+
+  MPMENU_MENU      M_ID (hex 32), M_NAME, M_MODULE (numero do modulo), M_VERSION, M_DEFAULT '2', M_ARQMENU
+  MPMENU_ITEM      pasta raiz: I_FATHER = M_ID, I_TP_MENU '1'
+                   rotinas:    I_FATHER = pasta, I_TP_MENU '2', I_ID_FUNC -> MPMENU_FUNCTION
+  MPMENU_I18N      N_PAREN_TP '1' (menu) ou '2' (item), N_LANG 1=pt 2=es 3=en
+  SYS_USR_MODULE   USR_ID, USR_MODULO (numero), USR_CODMOD (SIGAxxx), USR_ARQMENU = M_ID
+
+Atributos de cada rotina (I_TYPE, I_ACCESS, I_OWNER, I_TABLES, I_RESNAME) e as traducoes sao copiados,
+na execucao, do item padrao que ja chama a mesma funcao; sem item padrao, usa valores neutros.
+"""
+
 import hashlib
 import os
 
 from src.config import OUTPUT_DIR
-from src.discovery import column_exists, column_max_length, get_columns_list
-from src.sql_utils import RollbackPlan, get_max_id, id_collision_guard, insert_lines_at, rollback_path_for, sql_literal, transaction_begin, transaction_end
 from src.diagnostics import report_failure
+from src.discovery import column_max_length
+from src.sql_utils import RollbackPlan, id_collision_guard, insert_lines_at, rollback_path_for, sql_literal, transaction_begin, transaction_end
+
+LANGS = ("1", "2", "3")
+FOLDER_LABELS = {"1": "&Rotinas", "2": "&Rutinas", "3": "&Routines"}
+
+REQUIRED_COLUMNS = {
+    "MPMENU_MENU": ["M_ID", "M_NAME", "M_MODULE", "M_VERSION", "M_DEFAULT", "M_ARQMENU", "D_E_L_E_T_"],
+    "MPMENU_ITEM": ["I_ID_MENU", "I_ID", "I_FATHER", "I_ORDER", "I_TP_MENU", "I_STATUS", "I_ID_FUNC", "I_RESNAME",
+                    "I_TYPE", "I_TABLES", "I_ACCESS", "I_OWNER", "I_MODULE", "I_DEFAULT", "D_E_L_E_T_"],
+    "MPMENU_FUNCTION": ["F_ID", "F_FUNCTION", "F_DEFAULT", "D_E_L_E_T_"],
+    "MPMENU_I18N": ["N_PAREN_TP", "N_PAREN_ID", "N_LANG", "N_DESC", "N_DEFAULT", "D_E_L_E_T_"],
+    "SYS_USR_MODULE": ["USR_ID", "USR_MODULO", "USR_CODMOD", "USR_ACESSO", "USR_NIVEL", "USR_ARQMENU", "D_E_L_E_T_"],
+}
 
 
 class CanonicalMenuGenerator:
     def __init__(self, reports, schema, conn=None):
         self.reports = reports or []
-        self.schema = schema
+        self.schema = schema or {}
         self.conn = conn
         self.rollback_sql = None
+        self.skipped_modules = []
 
+    # ------------------------------------------------------------- utilidades
     def _sanitize(self, value):
         return sql_literal(value)
 
-    def _resolve_col(self, table, candidates):
-        return column_exists(self.schema, table, candidates)
-
-    def _fit_column_value(self, table, column_name, value):
+    def _fit(self, table, column, value):
         text = "" if value is None else str(value)
-        max_length = column_max_length(self.schema, table, column_name)
-        if max_length:
-            return text[:max_length]
-        return text
+        max_length = column_max_length(self.schema, table, column)
+        return text[:max_length] if max_length else text
 
     def _menu_name_for_module(self, module_name):
-        menu_col = self._resolve_col("MPMENU_MENU", ["M_NAME", "NAME"])
-        base_name = f"{module_name}_CANONICO"
-        return self._fit_column_value("MPMENU_MENU", menu_col, base_name)
+        return self._fit("MPMENU_MENU", "M_NAME", f"{module_name}_CANONICO")
 
-    def _get_max_id(self, table, pk_col):
-        return get_max_id(self.conn, table, pk_col) or 0
+    @staticmethod
+    def _hex_id(seed):
+        return hashlib.md5(seed.encode()).hexdigest().upper()
 
-    def _load_existing_function_ids(self):
-        f_pk = self._resolve_col("MPMENU_FUNCTION", ["F_ID", "ID"])
-        f_func = self._resolve_col("MPMENU_FUNCTION", ["F_FUNCTION", "FUNCTION", "F_ROTINA"])
-        if not self.conn or not f_pk or not f_func:
-            return {}
+    def _missing_columns(self):
+        missing = []
+        for table, columns in REQUIRED_COLUMNS.items():
+            if table not in self.schema:
+                continue  # sem informacao de schema: assume a estrutura padrao do Protheus
+            rows = self.schema.get(table)
+            if not rows:
+                missing.append(f"{table} (tabela nao encontrada)")
+                continue
+            present = {str(row.get("COLUMN_NAME", "")).upper() for row in rows}
+            missing.extend(f"{table}.{col}" for col in columns if col not in present)
+        return missing
+
+    def _fetch(self, sql, failure, consequence):
+        if not self.conn:
+            return []
         try:
             cursor = self.conn.cursor()
-            cursor.execute(f"SELECT {f_pk}, {f_func} FROM MPMENU_FUNCTION")
+            cursor.execute(sql)
+            return cursor.fetchall()
+        except Exception as exc:
+            report_failure(failure, exc, consequence)
+            return []
+
+    def _load_module_numbers(self):
+        """Codigo do modulo (SIGACOM) -> numero (2), lido de SYS_USR_MODULE e dos menus existentes."""
+        result = {}
+        rows = self._fetch(
+            "SELECT DISTINCT RTRIM(USR_CODMOD), USR_MODULO FROM SYS_USR_MODULE WHERE D_E_L_E_T_ = ' ' AND USR_MODULO > 0",
+            "Nao foi possivel ler os modulos de SYS_USR_MODULE",
+            "modulos sem numero conhecido ficarao fora do menu canonico",
+        )
+        rows += self._fetch(
+            "SELECT DISTINCT RTRIM(M_NAME), M_MODULE FROM MPMENU_MENU WHERE D_E_L_E_T_ = ' ' AND M_MODULE > 0",
+            "Nao foi possivel ler os modulos de MPMENU_MENU",
+            "modulos sem numero conhecido ficarao fora do menu canonico",
+        )
+        for code, number in rows:
+            code = str(code or "").strip().upper()
+            if code and number is not None and code not in result:
+                result[code] = int(float(number))
+        return result
+
+    def _load_existing_function_ids(self):
+        rows = self._fetch(
+            "SELECT RTRIM(F_FUNCTION), F_ID FROM MPMENU_FUNCTION WHERE D_E_L_E_T_ = ' '",
+            "Nao foi possivel ler MPMENU_FUNCTION",
+            "funcoes ja cadastradas serao resolvidas so na execucao do script",
+        )
+        return {str(code).strip().upper(): str(fid).strip() for code, fid in rows if code}
+
+    def _load_user_menu_links(self, user_ids):
+        """(usuario, numero do modulo) -> USR_ARQMENU atual, para o rollback restaurar.
+
+        Retorna None quando nao foi possivel ler (sem conexao ou erro)."""
+        if not user_ids:
+            return {}
+        if not self.conn:
+            return None
+        ids = ", ".join(self._sanitize(u) for u in sorted(user_ids))
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute(f"SELECT USR_ID, USR_MODULO, USR_ARQMENU FROM SYS_USR_MODULE WHERE D_E_L_E_T_ = ' ' AND USR_ID IN ({ids})")
             rows = cursor.fetchall()
         except Exception as exc:
             report_failure(
-                "Nao foi possivel ler MPMENU_FUNCTION", exc,
-                "funcoes ja cadastradas serao inseridas de novo no menu canonico",
+                "Nao foi possivel ler os vinculos atuais de SYS_USR_MODULE", exc,
+                "o rollback nao restaura o menu anterior dos usuarios automaticamente",
             )
-            return {}
-        result = {}
-        for row in rows:
-            if row[1] is not None:
-                func_name = str(row[1]).strip()
-                raw_id = row[0]
-                try:
-                    result[func_name] = int(raw_id)
-                except (TypeError, ValueError):
-                    result[func_name] = str(raw_id)
-        return result
+            return None
+        return {(str(u).strip(), int(float(m))): str(a or "").rstrip() for u, m, a in rows if m is not None}
 
-    @staticmethod
-    def _id_is_numeric(value):
-        return isinstance(value, (int, float))
-
-    @staticmethod
-    def _generate_hex_id(seed):
-        return hashlib.md5(seed.encode()).hexdigest().upper()
-
+    # --------------------------------------------------------------- catalogo
     def build_module_catalog(self):
         modules = {}
         for report in self.reports:
             user_id = str(report.get("user_id", "")).strip()
             for routine_info in report.get("routines_summary", []):
-                module_name = str(routine_info.get("module", "")).strip()
-                routine_code = str(routine_info.get("routine", "")).strip()
+                module_name = str(routine_info.get("module", "")).strip().upper()
+                routine_code = str(routine_info.get("routine", "")).strip().upper()
                 if not module_name or not routine_code:
                     continue
-
                 bucket = modules.setdefault(module_name, {"user_ids": set(), "routines": {}})
                 if user_id:
                     bucket["user_ids"].add(user_id)
+                bucket["routines"].setdefault(routine_code, {
+                    "routine": routine_code,
+                    "description": str(routine_info.get("description", "")).strip(),
+                })
 
-                if routine_code not in bucket["routines"]:
-                    bucket["routines"][routine_code] = {
-                        "routine": routine_code,
-                        "description": str(routine_info.get("description", "")).strip(),
-                    }
-
-        result = {}
-        for module_name, data in modules.items():
-            result[module_name] = {
+        return {
+            module_name: {
                 "module": module_name,
                 "menu_name": self._menu_name_for_module(module_name),
                 "user_ids": sorted(data["user_ids"]),
                 "routines": sorted(data["routines"].values(), key=lambda item: item["routine"]),
             }
-        return result
+            for module_name, data in modules.items()
+        }
 
+    # -------------------------------------------------------------------- SQL
     def generate_sql(self, link_mode="replace"):
+        """link_mode: 'replace' aponta o menu do modulo dos usuarios para o canonico;
+        'add' so cria o vinculo para quem ainda nao tem o modulo."""
         catalog = self.build_module_catalog()
-        lines = [
+        header = [
             "-- ==============================================",
             "-- Script de criacao de menus canonicos por modulo",
             f"-- Modulos processados: {len(catalog)}",
+            f"-- Vinculos de usuario: {link_mode}",
             "-- ==============================================",
             "",
         ]
-        lines.extend(transaction_begin())
-        guard_index = len(lines)
-        planned_ids = {"MPMENU_MENU": [], "MPMENU_ITEM": [], "MPMENU_FUNCTION": []}
-        menu_names = {}
-        function_codes = {}
+        missing = self._missing_columns()
+        if missing:
+            self.rollback_sql = None
+            return "\n".join(header + [
+                "-- ERRO: a estrutura das tabelas de menu nao e a esperada do Protheus.",
+                f"-- Colunas ausentes: {', '.join(missing)}",
+                "-- Nenhum comando foi gerado.",
+            ])
 
-        m_pk = self._resolve_col("MPMENU_MENU", ["M_ID", "ID"])
-        m_name = self._resolve_col("MPMENU_MENU", ["M_NAME", "NAME"])
-        m_module = self._resolve_col("MPMENU_MENU", ["M_MODULE", "MODULE"])
-        m_del = self._resolve_col("MPMENU_MENU", ["D_E_L_E_T_"])
-        i_pk = self._resolve_col("MPMENU_ITEM", ["I_ID", "ID"])
-        i_menu = self._resolve_col("MPMENU_ITEM", ["I_ID_MENU", "ID_MENU", "I_MENU_ID"])
-        i_func = self._resolve_col("MPMENU_ITEM", ["I_ID_FUNC", "ID_FUNC", "I_FUNC_ID"])
-        i_father = self._resolve_col("MPMENU_ITEM", ["I_FATHER", "FATHER", "I_PARENT"])
-        i_tp_menu = self._resolve_col("MPMENU_ITEM", ["I_TP_MENU", "TP_MENU"])
-        i_status = self._resolve_col("MPMENU_ITEM", ["I_STATUS", "STATUS"])
-        i_access = self._resolve_col("MPMENU_ITEM", ["I_ACCESS", "ACCESS"])
-        i_del = self._resolve_col("MPMENU_ITEM", ["D_E_L_E_T_"])
-        f_pk = self._resolve_col("MPMENU_FUNCTION", ["F_ID", "ID"])
-        f_func = self._resolve_col("MPMENU_FUNCTION", ["F_FUNCTION", "FUNCTION", "F_ROTINA"])
-        n_parent = self._resolve_col("MPMENU_I18N", ["N_PAREN_ID", "PAREN_ID", "I18N_PAREN_ID"])
-        n_lang = self._resolve_col("MPMENU_I18N", ["N_LANG", "LANG"])
-        n_desc = self._resolve_col("MPMENU_I18N", ["N_DESC", "DESC", "DESCRIPTION"])
-        n_del = self._resolve_col("MPMENU_I18N", ["D_E_L_E_T_"])
-        u_usr = self._resolve_col("SYS_USR_MODULE", ["USR_ID", "UMD_USR_ID", "USM_USR_ID"])
-        u_mod = self._resolve_col("SYS_USR_MODULE", ["USR_MODULO", "USR_CODMOD", "UMD_MENU_ID", "MENU_ID", "USM_MENU_ID"])
-        u_access = self._resolve_col("SYS_USR_MODULE", ["USR_ACESSO", "ACESSO"])
-        u_del = self._resolve_col("SYS_USR_MODULE", ["D_E_L_E_T_"])
-
+        module_numbers = self._load_module_numbers()
         existing_functions = self._load_existing_function_ids()
-        use_hex_ids = any(not self._id_is_numeric(v) for v in existing_functions.values()) if existing_functions else False
+        all_users = {u for data in catalog.values() for u in data["user_ids"]}
+        current_links = self._load_user_menu_links(all_users)
 
-        if use_hex_ids:
-            seq_menu = 0
-            seq_item = 0
-            seq_func = 0
-        else:
-            seq_menu = self._get_max_id("MPMENU_MENU", m_pk)
-            seq_item = self._get_max_id("MPMENU_ITEM", i_pk)
-            seq_func = self._get_max_id("MPMENU_FUNCTION", f_pk)
+        lines = header + transaction_begin()
+        guard_index = len(lines)
+        name_guards = []
+        planned = {"MPMENU_MENU": [], "MPMENU_ITEM": [], "MPMENU_FUNCTION": []}
+        created_functions = {}
+        menus = []
+        self.skipped_modules = []
 
-        for module_name in sorted(catalog.keys()):
-            module_data = catalog[module_name]
-            seq_menu += 1
-            if use_hex_ids:
-                menu_id = self._generate_hex_id(f"CANON_MENU_{module_name}_{seq_menu}")
-            else:
-                menu_id = seq_menu
-            planned_ids["MPMENU_MENU"].append(menu_id)
-            menu_names[menu_id] = module_data["menu_name"]
-            menu_name = module_data["menu_name"]
-
-            lines.append(f"-- Modulo {module_name}")
-            lines.extend(self._build_insert_menu_lines(menu_id, menu_name, module_name, m_pk, m_name, m_module, m_del))
-
-            for routine in module_data["routines"]:
-                routine_code = routine["routine"]
-                description = routine["description"]
-                if routine_code not in existing_functions:
-                    seq_func += 1
-                    if use_hex_ids:
-                        new_func_id = self._generate_hex_id(f"CANON_FUNC_{routine_code}")
-                    else:
-                        new_func_id = seq_func
-                    planned_ids["MPMENU_FUNCTION"].append(new_func_id)
-                    function_codes[new_func_id] = routine_code
-                    existing_functions[routine_code] = new_func_id
-                    lines.extend(self._build_insert_function_lines(new_func_id, routine_code, f_pk, f_func))
-
-                seq_item += 1
-                if use_hex_ids:
-                    item_id = self._generate_hex_id(f"CANON_ITEM_{menu_id}_{routine_code}")
-                else:
-                    item_id = seq_item
-                planned_ids["MPMENU_ITEM"].append(item_id)
-                lines.extend(
-                    self._build_insert_item_lines(
-                        item_id,
-                        menu_id,
-                        existing_functions[routine_code],
-                        i_pk,
-                        i_menu,
-                        i_func,
-                        i_father,
-                        i_tp_menu,
-                        i_status,
-                        i_access,
-                        i_del,
-                    )
+        for module_name in sorted(catalog):
+            data = catalog[module_name]
+            module_number = module_numbers.get(module_name)
+            if module_number is None:
+                self.skipped_modules.append(module_name)
+                report_failure(
+                    f"Modulo {module_name} sem numero conhecido em SYS_USR_MODULE/MPMENU_MENU",
+                    consequence="o menu canonico desse modulo nao foi gerado",
+                    once_key=f"menu-module-{module_name}",
                 )
-                lines.extend(self._build_insert_i18n_lines(item_id, description or routine_code, n_parent, n_lang, n_desc, n_del))
+                lines += [f"-- Modulo {module_name} ignorado: numero do modulo desconhecido", ""]
+                continue
 
-            lines.extend(self._build_user_link_lines(module_name, module_data["user_ids"], link_mode, u_usr, u_mod, u_access, u_del))
+            menu_id = self._hex_id(f"CANON_MENU_{module_name}")
+            folder_id = self._hex_id(f"CANON_FOLDER_{module_name}")
+            menu_name = data["menu_name"]
+            planned["MPMENU_MENU"].append(menu_id)
+            planned["MPMENU_ITEM"].append(folder_id)
+            menus.append((module_name, module_number, menu_id, menu_name, data["user_ids"]))
+            name_guards.append(
+                f"IF EXISTS (SELECT 1 FROM MPMENU_MENU WHERE M_NAME = {self._sanitize(menu_name)} AND D_E_L_E_T_ = ' ') "
+                f"THROW 50001, {self._sanitize(f'Menu {menu_name} ja existe: execute o rollback anterior antes', )}, 1;"
+            )
+
+            lines.append(f"-- Modulo {module_name} ({module_number}): {len(data['routines'])} rotinas")
+            lines += self._menu_lines(menu_id, menu_name, module_number)
+            lines += self._folder_lines(menu_id, folder_id)
+
+            for order, routine in enumerate(data["routines"], start=2):
+                code = routine["routine"]
+                if code not in existing_functions and code not in created_functions:
+                    func_id = self._hex_id(f"CANON_FUNC_{code}")
+                    created_functions[code] = func_id
+                    planned["MPMENU_FUNCTION"].append(func_id)
+                    lines += self._function_lines(func_id, code)
+                item_id = self._hex_id(f"CANON_ITEM_{module_name}_{code}")
+                planned["MPMENU_ITEM"].append(item_id)
+                lines += self._item_lines(menu_id, folder_id, item_id, code, order, module_number, routine["description"] or code)
+
+            lines += self._user_link_lines(module_name, module_number, menu_id, data["user_ids"], link_mode)
             lines.append("")
 
-        lines.extend(transaction_end())
-        guards = []
-        guards.extend(id_collision_guard("MPMENU_MENU", m_pk, planned_ids["MPMENU_MENU"], "menu"))
-        guards.extend(id_collision_guard("MPMENU_ITEM", i_pk, planned_ids["MPMENU_ITEM"], "item de menu"))
-        guards.extend(id_collision_guard("MPMENU_FUNCTION", f_pk, planned_ids["MPMENU_FUNCTION"], "funcao de menu"))
+        lines += transaction_end()
+        guards = list(name_guards)
+        guards += id_collision_guard("MPMENU_MENU", "M_ID", planned["MPMENU_MENU"], "menu")
+        guards += id_collision_guard("MPMENU_ITEM", "I_ID", planned["MPMENU_ITEM"], "item de menu")
+        guards += id_collision_guard("MPMENU_FUNCTION", "F_ID", planned["MPMENU_FUNCTION"], "funcao de menu")
         insert_lines_at(lines, guard_index, guards)
 
-        plan = RollbackPlan(f"menus canonicos por modulo (vinculos: {link_mode})")
-        for menu_id, name in menu_names.items():
-            plan.add_name_guard("MPMENU_MENU", m_pk, menu_id, m_name, name)
-        for func_id, code in function_codes.items():
-            plan.add_name_guard("MPMENU_FUNCTION", f_pk, func_id, f_func, code)
-        plan.add_delete("MPMENU_I18N", n_parent, planned_ids["MPMENU_ITEM"])
-        plan.add_delete("MPMENU_ITEM", i_pk, planned_ids["MPMENU_ITEM"])
-        plan.add_delete("MPMENU_FUNCTION", f_pk, planned_ids["MPMENU_FUNCTION"])
-        plan.add_delete("MPMENU_MENU", m_pk, planned_ids["MPMENU_MENU"])
-        if u_usr and u_mod:
-            statements = []
-            for module_name in sorted(catalog.keys()):
-                ids = ", ".join(self._sanitize(u) for u in catalog[module_name]["user_ids"])
-                if ids:
-                    statements.append(f"DELETE FROM SYS_USR_MODULE WHERE {u_mod} = {self._sanitize(module_name)} AND {u_usr} IN ({ids});")
-            if statements:
-                if link_mode == "replace":
-                    description = (
-                        "Vinculos SYS_USR_MODULE: o modo replace APAGOU os vinculos anteriores destes usuarios/modulos "
-                        "e eles nao podem ser restaurados por este script. Os comandos abaixo removem os vinculos "
-                        "criados; restaure os antigos a partir de um backup"
-                    )
-                else:
-                    description = "Vinculos SYS_USR_MODULE criados com IF NOT EXISTS: remova apenas os que nao existiam antes"
-                plan.add_manual(description, statements)
-        self.rollback_sql = plan.render()
+        self.rollback_sql = self._rollback(menus, planned, created_functions, current_links, link_mode)
         return "\n".join(lines)
 
-    def _build_insert_menu_lines(self, menu_id, menu_name, module_name, m_pk, m_name, m_module, m_del):
-        insert_cols = []
-        insert_vals = []
-        where = []
-        if m_name:
-            where.append(f"{m_name} = {self._sanitize(menu_name)}")
-        if m_module:
-            where.append(f"{m_module} = {self._sanitize(module_name)}")
-        if m_pk:
-            insert_cols.append(m_pk)
-            insert_vals.append(self._sanitize(menu_id))
-        if m_name:
-            insert_cols.append(m_name)
-            insert_vals.append(self._sanitize(menu_name))
-        if m_module:
-            insert_cols.append(m_module)
-            insert_vals.append(self._sanitize(module_name))
-        if m_del:
-            insert_cols.append(m_del)
-            insert_vals.append(self._sanitize(" "))
-        lines = []
-        if insert_cols and where:
-            lines.append(f"IF NOT EXISTS (SELECT 1 FROM MPMENU_MENU WHERE {' AND '.join(where)})")
-            lines.append(f"INSERT INTO MPMENU_MENU ({', '.join(insert_cols)})")
-            lines.append(f"VALUES ({', '.join(insert_vals)});")
-        return lines
-
-    def _build_insert_function_lines(self, func_id, routine_code, f_pk, f_func):
-        if not f_pk or not f_func:
-            return []
+    def _menu_lines(self, menu_id, menu_name, module_number):
+        mid, name = self._sanitize(menu_id), self._sanitize(menu_name)
+        arq = self._sanitize(self._fit("MPMENU_MENU", "M_ARQMENU", menu_name))
+        desc = self._sanitize(self._fit("MPMENU_I18N", "N_DESC", menu_name))
         return [
-            f"IF NOT EXISTS (SELECT 1 FROM MPMENU_FUNCTION WHERE {f_func} = {self._sanitize(routine_code)})",
-            f"INSERT INTO MPMENU_FUNCTION ({f_pk}, {f_func})",
-            f"VALUES ({self._sanitize(func_id)}, {self._sanitize(routine_code)});",
+            "INSERT INTO MPMENU_MENU (M_ID, M_NAME, M_VERSION, M_MODULE, M_DEFAULT, M_ARQMENU, D_E_L_E_T_)",
+            f"SELECT {mid}, {name}, ISNULL(MAX(M_VERSION), '10.1'), {module_number}, '2', {arq}, ' ' FROM MPMENU_MENU WHERE D_E_L_E_T_ = ' ';",
+            "INSERT INTO MPMENU_I18N (N_PAREN_TP, N_PAREN_ID, N_LANG, N_DESC, N_DEFAULT, D_E_L_E_T_)",
+            f"VALUES ('1', {mid}, '1', {desc}, '2', ' ');",
         ]
 
-    def _build_insert_item_lines(self, item_id, menu_id, func_id, i_pk, i_menu, i_func, i_father, i_tp_menu, i_status, i_access, i_del):
-        insert_cols = []
-        insert_vals = []
-        where = []
-        if i_menu:
-            where.append(f"{i_menu} = {self._sanitize(menu_id)}")
-        if i_func:
-            where.append(f"{i_func} = {self._sanitize(func_id)}")
-        if i_pk:
-            insert_cols.append(i_pk)
-            insert_vals.append(self._sanitize(item_id))
-        if i_menu:
-            insert_cols.append(i_menu)
-            insert_vals.append(self._sanitize(menu_id))
-        if i_func:
-            insert_cols.append(i_func)
-            insert_vals.append(self._sanitize(func_id))
-        if i_father:
-            insert_cols.append(i_father)
-            insert_vals.append("NULL")
-        if i_tp_menu:
-            insert_cols.append(i_tp_menu)
-            insert_vals.append(self._sanitize("2"))
-        if i_status:
-            insert_cols.append(i_status)
-            insert_vals.append(self._sanitize("1"))
-        if i_access:
-            insert_cols.append(i_access)
-            insert_vals.append(self._sanitize("xxxxxxxxxx"))
-        if i_del:
-            insert_cols.append(i_del)
-            insert_vals.append(self._sanitize(" "))
-        lines = []
-        if insert_cols and where:
-            lines.append(f"IF NOT EXISTS (SELECT 1 FROM MPMENU_ITEM WHERE {' AND '.join(where)})")
-            lines.append(f"INSERT INTO MPMENU_ITEM ({', '.join(insert_cols)})")
-            lines.append(f"VALUES ({', '.join(insert_vals)});")
-        return lines
-
-    def _build_insert_i18n_lines(self, item_id, description, n_parent, n_lang, n_desc, n_del):
-        insert_cols = []
-        insert_vals = []
-        where = []
-        if n_parent:
-            where.append(f"{n_parent} = {self._sanitize(item_id)}")
-        if n_lang:
-            where.append(f"{n_lang} = '1'")
-        if n_parent:
-            insert_cols.append(n_parent)
-            insert_vals.append(self._sanitize(item_id))
-        if n_lang:
-            insert_cols.append(n_lang)
-            insert_vals.append(self._sanitize("1"))
-        if n_desc:
-            insert_cols.append(n_desc)
-            insert_vals.append(self._sanitize(self._fit_column_value("MPMENU_I18N", n_desc, description)))
-        if n_del:
-            insert_cols.append(n_del)
-            insert_vals.append(self._sanitize(" "))
-        lines = []
-        if insert_cols and where:
-            lines.append(f"IF NOT EXISTS (SELECT 1 FROM MPMENU_I18N WHERE {' AND '.join(where)})")
-            lines.append(f"INSERT INTO MPMENU_I18N ({', '.join(insert_cols)})")
-            lines.append(f"VALUES ({', '.join(insert_vals)});")
-        return lines
-
-    def _build_user_link_lines(self, module_name, user_ids, link_mode, u_usr, u_mod, u_access, u_del):
-        if not u_usr or not u_mod:
-            return []
-        lines = []
-        insert_cols = [u_usr, u_mod]
-        if u_access:
-            insert_cols.append(u_access)
-        if u_del:
-            insert_cols.append(u_del)
-
-        for user_id in user_ids:
-            if link_mode == "replace":
-                lines.append(f"DELETE FROM SYS_USR_MODULE WHERE {u_usr} = {self._sanitize(user_id)} AND {u_mod} = {self._sanitize(module_name)};")
+    def _folder_lines(self, menu_id, folder_id):
+        mid, fid = self._sanitize(menu_id), self._sanitize(folder_id)
+        lines = [
+            "INSERT INTO MPMENU_ITEM (I_ID_MENU, I_ID, I_FATHER, I_ORDER, I_TP_MENU, I_STATUS, I_ID_FUNC, I_TYPE, I_MODULE, I_DEFAULT, D_E_L_E_T_)",
+            f"VALUES ({mid}, {fid}, {mid}, 1, '1', '1', '', 0, 0, '2', ' ');",
+        ]
+        for lang in LANGS:
             lines.append(
-                f"IF NOT EXISTS (SELECT 1 FROM SYS_USR_MODULE WHERE {u_usr} = {self._sanitize(user_id)} AND {u_mod} = {self._sanitize(module_name)})"
+                f"INSERT INTO MPMENU_I18N (N_PAREN_TP, N_PAREN_ID, N_LANG, N_DESC, N_DEFAULT, D_E_L_E_T_) "
+                f"VALUES ('2', {fid}, '{lang}', {self._sanitize(FOLDER_LABELS[lang])}, '2', ' ');"
             )
-            insert_vals = [self._sanitize(user_id), self._sanitize(module_name)]
-            if u_access:
-                insert_vals.append(self._sanitize("T"))
-            if u_del:
-                insert_vals.append(self._sanitize(" "))
-            lines.append(f"INSERT INTO SYS_USR_MODULE ({', '.join(insert_cols)})")
-            lines.append(f"VALUES ({', '.join(insert_vals)});")
         return lines
+
+    def _function_lines(self, func_id, code):
+        code_sql = self._sanitize(code)
+        return [
+            f"IF NOT EXISTS (SELECT 1 FROM MPMENU_FUNCTION WHERE F_FUNCTION = {code_sql} AND D_E_L_E_T_ = ' ')",
+            f"INSERT INTO MPMENU_FUNCTION (F_ID, F_FUNCTION, F_DEFAULT, D_E_L_E_T_) VALUES ({self._sanitize(func_id)}, {code_sql}, '1', ' ');",
+        ]
+
+    def _item_lines(self, menu_id, folder_id, item_id, code, order, module_number, description):
+        mid, fid, iid, code_sql = (self._sanitize(v) for v in (menu_id, folder_id, item_id, code))
+        func_ref = f"(SELECT TOP 1 F_ID FROM MPMENU_FUNCTION WHERE F_FUNCTION = {code_sql} AND D_E_L_E_T_ = ' ' ORDER BY R_E_C_N_O_)"
+        # Item padrao que ja chama a mesma funcao (fonte de atributos e traducoes).
+        std_item = (
+            f"SELECT TOP 1 * FROM MPMENU_ITEM WHERE I_ID_FUNC = {func_ref} AND I_TP_MENU = '2' "
+            f"AND I_DEFAULT = '1' AND D_E_L_E_T_ = ' ' ORDER BY R_E_C_N_O_"
+        )
+        lines = [
+            f"-- {' '.join(code.split())}",
+            "INSERT INTO MPMENU_ITEM (I_ID_MENU, I_ID, I_FATHER, I_ORDER, I_TP_MENU, I_STATUS, I_ID_FUNC, I_RESNAME, I_TYPE, "
+            "I_TABLES, I_ACCESS, I_OWNER, I_MODULE, I_DEFAULT, D_E_L_E_T_)",
+            f"SELECT {mid}, {iid}, {fid}, {order}, '2', '1', {func_ref}, ISNULL(s.I_RESNAME, ''), ISNULL(s.I_TYPE, 1), "
+            f"ISNULL(s.I_TABLES, ''), ISNULL(s.I_ACCESS, 'xxxxxxxxxx'), ISNULL(s.I_OWNER, '0'), {module_number}, '2', ' '",
+            f"FROM (SELECT 1 AS x) d LEFT JOIN ({std_item}) s ON 1 = 1;",
+        ]
+        fallback = self._sanitize(self._fit("MPMENU_I18N", "N_DESC", description))
+        for lang in LANGS:
+            std_desc = (
+                f"(SELECT TOP 1 n.N_DESC FROM MPMENU_I18N n WHERE n.N_PAREN_TP = '2' AND n.N_LANG = '{lang}' AND n.D_E_L_E_T_ = ' ' "
+                f"AND n.N_PAREN_ID = (SELECT I_ID FROM ({std_item}) s))"
+            )
+            desc_sql = fallback if lang == "1" and description != code else f"ISNULL({std_desc}, {fallback})"
+            lines.append(
+                f"INSERT INTO MPMENU_I18N (N_PAREN_TP, N_PAREN_ID, N_LANG, N_DESC, N_DEFAULT, D_E_L_E_T_) "
+                f"VALUES ('2', {iid}, '{lang}', {desc_sql}, '2', ' ');"
+            )
+        return lines
+
+    def _user_link_lines(self, module_name, module_number, menu_id, user_ids, link_mode):
+        mid, mod_sql = self._sanitize(menu_id), self._sanitize(module_name)
+        lines = []
+        for user_id in user_ids:
+            uid = self._sanitize(user_id)
+            where = f"USR_ID = {uid} AND USR_MODULO = {module_number} AND D_E_L_E_T_ = ' '"
+            insert = (
+                "INSERT INTO SYS_USR_MODULE (USR_ID, USR_ACESSO, USR_MODULO, USR_CODMOD, USR_NIVEL, USR_ARQMENU, D_E_L_E_T_) "
+                f"VALUES ({uid}, 'T', {module_number}, {mod_sql}, 5, {mid}, ' ');"
+            )
+            if link_mode == "replace":
+                lines += [
+                    f"IF EXISTS (SELECT 1 FROM SYS_USR_MODULE WHERE {where})",
+                    f"    UPDATE SYS_USR_MODULE SET USR_ARQMENU = {mid}, USR_ACESSO = 'T' WHERE {where};",
+                    "ELSE",
+                    f"    {insert}",
+                ]
+            else:
+                lines += [f"IF NOT EXISTS (SELECT 1 FROM SYS_USR_MODULE WHERE {where})", f"    {insert}"]
+        return lines
+
+    def _rollback(self, menus, planned, created_functions, current_links, link_mode):
+        plan = RollbackPlan(f"menus canonicos por modulo (vinculos: {link_mode})")
+        for _module, _number, menu_id, menu_name, _users in menus:
+            plan.add_name_guard("MPMENU_MENU", "M_ID", menu_id, "M_NAME", menu_name)
+        for code, func_id in created_functions.items():
+            plan.add_name_guard("MPMENU_FUNCTION", "F_ID", func_id, "F_FUNCTION", code)
+
+        restore = []
+        for module_name, number, menu_id, _name, user_ids in (menus if current_links is not None else []):
+            mid = self._sanitize(menu_id)
+            for user_id in user_ids:
+                previous = current_links.get((user_id, number))
+                where = f"USR_ID = {self._sanitize(user_id)} AND USR_MODULO = {number} AND USR_ARQMENU = {mid}"
+                if previous is None:
+                    restore.append(f"DELETE FROM SYS_USR_MODULE WHERE {where};")
+                elif link_mode == "replace":
+                    restore.append(f"UPDATE SYS_USR_MODULE SET USR_ARQMENU = {self._sanitize(previous)} WHERE {where};")
+        if restore:
+            plan.add_statements(
+                "Vinculos SYS_USR_MODULE: volta ao menu anterior (lido na geracao) ou remove os vinculos criados",
+                restore,
+            )
+        if current_links is None and menus:
+            plan.add_manual(
+                "Os vinculos atuais de SYS_USR_MODULE nao foram lidos na geracao: o menu anterior de cada usuario "
+                "e desconhecido. Ajuste USR_ARQMENU (ou remova os vinculos criados) antes de apagar o menu",
+                [f"UPDATE SYS_USR_MODULE SET USR_ARQMENU = '<menu anterior>' WHERE USR_ARQMENU = {self._sanitize(m[2])};" for m in menus],
+            )
+
+        item_ids = planned["MPMENU_ITEM"] + planned["MPMENU_MENU"]
+        plan.add_delete("MPMENU_I18N", "N_PAREN_ID", item_ids)
+        plan.add_delete("MPMENU_ITEM", "I_ID", planned["MPMENU_ITEM"])
+        plan.add_delete("MPMENU_FUNCTION", "F_ID", planned["MPMENU_FUNCTION"])
+        plan.add_delete("MPMENU_MENU", "M_ID", planned["MPMENU_MENU"])
+        return plan.render()
 
     def save_sql(self, sql_content, filename="canonical_menus.sql"):
         os.makedirs(OUTPUT_DIR, exist_ok=True)

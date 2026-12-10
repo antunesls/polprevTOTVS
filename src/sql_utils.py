@@ -161,6 +161,7 @@ class RollbackPlan:
         self.title = title
         self.guards = []      # (table, pk_col, id, name_col, expected_name)
         self.deletes = []     # (table, key_col, ids), executados na ordem
+        self.statements = []  # (descricao, [comandos]) executados antes dos deletes
         self.manual = []      # (descricao, [comandos sugeridos])
 
     def add_name_guard(self, table, pk_col, row_id, name_col, expected_name):
@@ -185,11 +186,17 @@ class RollbackPlan:
         self.add_delete("SYS_RULES_TRANSACT", cols.get("trn_rul"), ids)
         self.add_delete("SYS_RULES", cols["rules_pk"], ids)
 
+    def add_statements(self, description, statements):
+        """Comandos executaveis que rodam (na transacao, apos as travas) antes dos deletes."""
+        statements = [s for s in statements or [] if s]
+        if statements:
+            self.statements.append((description, statements))
+
     def add_manual(self, description, statements=()):
         self.manual.append((description, list(statements)))
 
     def is_empty(self):
-        return not self.deletes and not self.manual
+        return not self.deletes and not self.statements and not self.manual
 
     def render(self):
         lines = [
@@ -200,7 +207,7 @@ class RollbackPlan:
             "-- ==============================================",
             "",
         ]
-        if self.deletes:
+        if self.deletes or self.statements:
             lines.extend(transaction_begin())
             if self.guards:
                 lines.append("-- Trava: cada ID ainda deve ter o nome criado pelo script original")
@@ -214,6 +221,10 @@ class RollbackPlan:
                         f"AND {name_col} <> {sql_literal(expected)})"
                     )
                     lines.append(f"    THROW 50002, {sql_literal(message)}, 1;")
+                lines.append("")
+            for description, statements in self.statements:
+                lines.append(f"-- {' '.join(str(description).split())}")
+                lines.extend(statements)
                 lines.append("")
             for table, key_col, ids in self.deletes:
                 chunk_size = 500

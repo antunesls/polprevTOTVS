@@ -212,18 +212,24 @@ polprevTOTVS/
 
 ### Menu canônico por módulo
 
-- O wizard pode gerar um **menu único por módulo** contendo todas as rotinas encontradas naquele módulo.
-- O script cria registros em `MPMENU_MENU`, `MPMENU_ITEM` e `MPMENU_I18N`.
-- Os vínculos em `SYS_USR_MODULE` podem ser gerados em dois modos:
-  - `substituir`: remove os vínculos existentes do mesmo módulo antes de incluir o canônico
-  - `adicionar`: mantém os vínculos atuais e adiciona o canônico quando ainda não existir
+- O wizard pode gerar um **menu único por módulo** (`<MODULO>_CANONICO`) contendo todas as rotinas encontradas naquele módulo.
+- A estrutura segue a dos menus personalizados do Protheus (`M_DEFAULT = '2'`):
+  - `MPMENU_MENU` com o **número** do módulo em `M_MODULE` (lido de `SYS_USR_MODULE`/`MPMENU_MENU`; módulo sem número conhecido fica fora do script, com aviso);
+  - uma pasta raiz (`I_TP_MENU = '1'`, `I_FATHER = M_ID`) e as rotinas dentro dela (`I_TP_MENU = '2'`);
+  - traduções em `MPMENU_I18N` (`N_PAREN_TP` 1 = menu, 2 = item; idiomas 1/2/3);
+  - atributos de cada rotina (`I_TYPE`, `I_ACCESS`, `I_OWNER`, `I_TABLES`, `I_RESNAME`) e as traduções em espanhol/inglês copiados do item padrão que já chama a mesma função; funções inexistentes são criadas em `MPMENU_FUNCTION`.
+- Os vínculos em `SYS_USR_MODULE` (`USR_ARQMENU` aponta para o menu) podem ser gerados em dois modos:
+  - `substituir`: quem já tem o módulo passa a usar o menu canônico; quem não tem ganha o módulo
+  - `adicionar`: mantém o menu atual de quem já tem o módulo e só adiciona o módulo a quem não tem
+- O rollback volta cada usuário ao menu que tinha na geração (lido do banco) e apaga o menu criado.
+- **Valide numa base de teste**: abra o menu gerado no Configurador antes de usar em produção. Os scripts não recalculam os campos `*_CHKSUM` das tabelas do Protheus.
 - A exibição final das rotinas continua sendo controlada por privilégios (`SYS_RULES*`) e pelo perfil `ACBROWSE`.
 
 ### Colunas principais por tabela
 
 **SYS_USR:** `USR_ID`, `USR_CODIGO`, `USR_NOME`, `D_E_L_E_T_`, `R_E_C_N_O_`
 
-**SYS_USR_MODULE:** `USR_ID`, `USR_ACESSO`, `USR_MODULO`, `USR_CODMOD`, `D_E_L_E_T_`
+**SYS_USR_MODULE:** `USR_ID`, `USR_ACESSO`, `USR_MODULO` (número), `USR_CODMOD` (ex.: SIGACOM), `USR_NIVEL`, `USR_ARQMENU` (menu usado), `D_E_L_E_T_`
 
 **SYS_USR_GROUPS:** `USR_ID`, `USR_GRUPO`, `D_E_L_E_T_`
 

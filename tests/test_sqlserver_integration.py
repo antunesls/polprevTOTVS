@@ -252,27 +252,86 @@ class SqlServerScriptsTest(unittest.TestCase):
         self.assertEqual(self.count("SYS_RULES_FEATURES", "RL__ID = 'A00002'"), features_before)
         self.assertEqual(self.count("SYS_RULES_USR_RULES", "USR_RL_ID = 'A00002'"), 2)
 
-    @unittest.expectedFailure
-    def test_canonical_menu_script_runs_on_protheus_schema(self):
-        # Falha conhecida: o gerador de menu canonico grava o codigo do modulo (SIGACOM) em colunas
-        # numericas (M_MODULE, USR_MODULO), itens sem pasta com I_FATHER NULL (NOT NULL no Protheus),
-        # traducoes sem N_PAREN_TP e nao preenche USR_ARQMENU. Precisa de redesenho; quando
-        # corrigido, este teste passa a "unexpected success" e o decorator deve ser removido.
-        self.conn.execute("INSERT INTO SYS_USR_MODULE (USR_ID, USR_MODULO, USR_CODMOD, USR_ACESSO) VALUES ('000001', 2, 'SIGACOM', 'T')")
-        reports = [{"user": "usr001", "user_id": "000001", "routines_summary": [
-            {"routine": "MATA010", "description": "Produtos", "module": "SIGACOM"},
-            {"routine": "MATA020", "description": "Fornecedores", "module": "SIGACOM"},
-        ]}]
-        generator = CanonicalMenuGenerator(reports, self.schema, conn=self.conn)
-        sql = generator.generate_sql(link_mode="add")
-        self.assert_runs(sql)
-        self.assertEqual(self.count("MPMENU_MENU", "M_NAME = 'SIGACOM_CANONICO'"), 1)
-        self.assertEqual(self.count("MPMENU_ITEM"), 2)
-        self.assertEqual(self.count("SYS_USR_MODULE", "USR_ID = '000001'"), 1)
-        self.assert_runs(generator.rollback_sql)
-        self.assertEqual(self.count("MPMENU_MENU"), 0)
-        self.assertEqual(self.count("MPMENU_ITEM"), 0)
+    def seed_standard_menu(self):
+        """Menu padrao SIGACOM com MATA010 (traduzida) e usuarios 000001 (com o modulo) e 000002 (sem)."""
+        c = self.conn
+        c.execute("INSERT INTO MPMENU_MENU (M_ID, M_NAME, M_VERSION, M_MODULE, M_DEFAULT) VALUES ('STDMENU', 'SIGACOM', '10.1', 2, '1')")
+        c.execute("INSERT INTO MPMENU_FUNCTION (F_ID, F_FUNCTION, F_DEFAULT) VALUES ('STDF010', 'MATA010', '1')")
+        c.execute("INSERT INTO MPMENU_ITEM (I_ID_MENU, I_ID, I_FATHER, I_ORDER, I_TP_MENU, I_STATUS, I_ID_FUNC, I_TYPE, I_TABLES, I_ACCESS, I_OWNER, I_MODULE, I_DEFAULT) "
+                  "VALUES ('STDMENU', 'STDI010', 'STDMENU', 1, '2', '1', 'STDF010', 1, 'SB1', 'xxxxxxxxxx', '5', 2, '1')")
+        for lang, desc in (("1", "Produtos"), ("2", "Productos"), ("3", "Products")):
+            c.execute("INSERT INTO MPMENU_I18N (N_PAREN_TP, N_PAREN_ID, N_LANG, N_DESC, N_DEFAULT) VALUES ('2', 'STDI010', ?, ?, '1')", lang, desc)
+        c.execute("INSERT INTO SYS_USR_MODULE (USR_ID, USR_MODULO, USR_CODMOD, USR_ACESSO, USR_NIVEL, USR_ARQMENU) "
+                  "VALUES ('000001', 2, 'SIGACOM', 'T', 5, 'STDMENU')")
 
+    def canonical_reports(self):
+        return [
+            {"user": "usr001", "user_id": "000001", "routines_summary": [
+                {"routine": "MATA010", "description": "", "module": "SIGACOM"},
+                {"routine": "U_XCOMPRA", "description": "Compra especial", "module": "SIGACOM"},
+            ]},
+            {"user": "usr002", "user_id": "000002", "routines_summary": [
+                {"routine": "MATA010", "description": "", "module": "SIGACOM"},
+                {"routine": "XPTO", "description": "Sem modulo conhecido", "module": "SIGAXYZ"},
+            ]},
+        ]
+
+    def test_canonical_menu_replace_mode_and_rollback(self):
+        self.seed_standard_menu()
+        generator = CanonicalMenuGenerator(self.canonical_reports(), self.schema, conn=self.conn)
+        sql = generator.generate_sql(link_mode="replace")
+        self.assertEqual(generator.skipped_modules, ["SIGAXYZ"])
+        self.assert_runs(sql)
+
+        menu_id = self.scalar("SELECT M_ID FROM MPMENU_MENU WHERE M_NAME = 'SIGACOM_CANONICO'")
+        self.assertEqual(self.scalar("SELECT M_MODULE FROM MPMENU_MENU WHERE M_ID = ?", menu_id), 2)
+        self.assertEqual(self.scalar("SELECT RTRIM(M_DEFAULT) + '|' + RTRIM(M_VERSION) FROM MPMENU_MENU WHERE M_ID = ?", menu_id), "2|10.1")
+        self.assertEqual(self.count("MPMENU_I18N", "N_PAREN_TP = '1' AND N_PAREN_ID = ?", menu_id), 1)
+        folder = self.conn.execute("SELECT I_ID FROM MPMENU_ITEM WHERE I_ID_MENU = ? AND I_FATHER = ? AND I_TP_MENU = '1'", menu_id, menu_id).fetchall()
+        self.assertEqual(len(folder), 1, "uma pasta raiz pendurada no menu")
+        folder_id = folder[0][0]
+        self.assertEqual(self.count("MPMENU_ITEM", "I_ID_MENU = ? AND I_FATHER = ? AND I_TP_MENU = '2'", menu_id, folder_id), 2)
+
+        # MATA010 reaproveita a funcao e copia atributos e traducoes do item padrao.
+        row = self.conn.execute(
+            "SELECT I_ID, I_ID_FUNC, RTRIM(I_TABLES), RTRIM(I_OWNER), I_MODULE FROM MPMENU_ITEM WHERE I_ID_MENU = ? AND I_ID_FUNC = 'STDF010'", menu_id
+        ).fetchone()
+        self.assertEqual(tuple(row[1:]), ("STDF010", "SB1", "5", 2))
+        descs = [r[0] for r in self.conn.execute("SELECT RTRIM(N_DESC) FROM MPMENU_I18N WHERE N_PAREN_ID = ? ORDER BY N_LANG", row[0]).fetchall()]
+        self.assertEqual(descs, ["Produtos", "Productos", "Products"])
+
+        # U_XCOMPRA nao existia: cria a funcao e usa valores neutros.
+        self.assertEqual(self.count("MPMENU_FUNCTION", "F_FUNCTION = 'U_XCOMPRA'"), 1)
+        self.assertEqual(self.scalar(
+            "SELECT RTRIM(n.N_DESC) FROM MPMENU_I18N n JOIN MPMENU_ITEM i ON i.I_ID = n.N_PAREN_ID JOIN MPMENU_FUNCTION f ON f.F_ID = i.I_ID_FUNC "
+            "WHERE f.F_FUNCTION = 'U_XCOMPRA' AND n.N_LANG = '3'"), "Compra especial")
+
+        # replace: 000001 passa a usar o menu canonico; 000002 ganha o modulo.
+        self.assertEqual(self.scalar("SELECT RTRIM(USR_ARQMENU) FROM SYS_USR_MODULE WHERE USR_ID = '000001'"), menu_id)
+        self.assertEqual(self.scalar("SELECT RTRIM(USR_CODMOD) + '|' + RTRIM(USR_ARQMENU) FROM SYS_USR_MODULE WHERE USR_ID = '000002'"),
+                         f"SIGACOM|{menu_id}")
+        self.assertEqual(self.count("SYS_USR_MODULE"), 2)
+
+        error = self.run_script(sql)
+        self.assertIn("50001", error or "", "segunda execucao deve ser barrada")
+
+        self.assert_runs(generator.rollback_sql)
+        self.assertEqual(self.scalar("SELECT RTRIM(USR_ARQMENU) FROM SYS_USR_MODULE WHERE USR_ID = '000001'"), "STDMENU")
+        self.assertEqual(self.count("SYS_USR_MODULE"), 1)
+        self.assertEqual(self.count("MPMENU_MENU"), 1)
+        self.assertEqual(self.count("MPMENU_ITEM"), 1)
+        self.assertEqual(self.count("MPMENU_I18N"), 3)
+        self.assertEqual(self.count("MPMENU_FUNCTION"), 1)
+
+    def test_canonical_menu_add_mode_keeps_existing_links(self):
+        self.seed_standard_menu()
+        generator = CanonicalMenuGenerator(self.canonical_reports(), self.schema, conn=self.conn)
+        self.assert_runs(generator.generate_sql(link_mode="add"))
+        self.assertEqual(self.scalar("SELECT RTRIM(USR_ARQMENU) FROM SYS_USR_MODULE WHERE USR_ID = '000001'"), "STDMENU")
+        self.assertEqual(self.count("SYS_USR_MODULE", "USR_ID = '000002'"), 1)
+        self.assert_runs(generator.rollback_sql)
+        self.assertEqual(self.count("SYS_USR_MODULE"), 1)
+        self.assertEqual(self.count("MPMENU_MENU"), 1)
 
 if __name__ == "__main__":
     unittest.main()

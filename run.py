@@ -502,8 +502,8 @@ def wizard_mapeamento(current_login="usr001"):
         while True:
             wizard_box("WIZARD — Mapeamento de Acessos")
             wizard_step(7, 10, "Como tratar os vinculos atuais do modulo?")
-            info("S = substituir vinculos antigos do mesmo modulo")
-            info("A = manter os existentes e adicionar o menu canonico")
+            info("S = usuarios que ja tem o modulo passam a usar o menu canonico")
+            info("A = mantem o menu atual de quem ja tem o modulo; so adiciona o modulo a quem nao tem")
             print()
             val = input(f"  {B}Modo do vinculo{R} [{D}S = substituir | A = adicionar | X = cancelar{R}]: ").strip().upper()
             if val == "X":
@@ -1777,6 +1777,15 @@ def run_generate_canonical_menus(reports, schema, filename="canonical_menus.sql"
         warn("Sem dados de mapeamento para gerar menus canonicos.")
         return
 
+    if conn is None:
+        # O gerador le o numero de cada modulo e os menus atuais dos usuarios no banco.
+        try:
+            with get_connection() as own_conn:
+                return run_generate_canonical_menus(reports, schema, filename, link_mode, conn=own_conn)
+        except Exception as exc:
+            report_failure("Nao foi possivel conectar para gerar os menus canonicos", exc,
+                           "modulos sem numero conhecido ficarao fora do script")
+
     section("MENUS")
     info("Gerando script SQL de menus canonicos...")
     generator = CanonicalMenuGenerator(reports, schema, conn=conn)
@@ -1785,6 +1794,9 @@ def run_generate_canonical_menus(reports, schema, filename="canonical_menus.sql"
     ok()
     success(f"Script de menus salvo em: {C['bold']}{sql_path}{C['reset']}")
     info(f"Script de desfazer: {rollback_path_for(sql_path)}")
+    if generator.skipped_modules:
+        warn(f"Modulos ignorados (numero desconhecido): {', '.join(generator.skipped_modules)}")
+    warn("Antes de usar em producao, abra o menu gerado no Protheus (Configurador) numa base de teste.")
 
 
 def _generate_report_privileges(all_reports, schema, conn):

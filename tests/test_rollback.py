@@ -101,12 +101,25 @@ class GeneratorRollbackTest(unittest.TestCase):
         generator.generate_sql(link_mode="replace")
         rollback = generator.rollback_sql
         executable = "\n".join(executable_part(rollback))
-        self.assertIn("DELETE FROM MPMENU_MENU WHERE M_ID IN (1, 2);", executable)
+        com, fin = generator._hex_id("CANON_MENU_SIGACOM"), generator._hex_id("CANON_MENU_SIGAFIN")
+        self.assertIn(f"DELETE FROM MPMENU_MENU WHERE M_ID IN ('{com}', '{fin}');", executable)
         self.assertIn("M_NAME <> 'SIGACOM_CANONICO'", executable)
         self.assertLess(executable.index("DELETE FROM MPMENU_I18N"), executable.index("DELETE FROM MPMENU_ITEM"))
-        self.assertIn("APAGOU os vinculos anteriores", rollback)
-        self.assertNotIn("SYS_USR_MODULE", executable)
+        # 000001 ja tinha o modulo: volta ao menu anterior; 000002 nao tinha: vinculo removido.
+        self.assertIn(f"UPDATE SYS_USR_MODULE SET USR_ARQMENU = 'STDMENU' WHERE USR_ID = '000001' AND USR_MODULO = 2 AND USR_ARQMENU = '{com}';", executable)
+        self.assertIn(f"DELETE FROM SYS_USR_MODULE WHERE USR_ID = '000002' AND USR_MODULO = 2 AND USR_ARQMENU = '{com}';", executable)
+        self.assertLess(executable.index("SYS_USR_MODULE"), executable.index("DELETE FROM MPMENU_MENU"))
 
+    def test_menu_rollback_without_link_snapshot_is_manual(self):
+        class NoSnapshot(FakeCanonicalMenuGenerator):
+            def _load_user_menu_links(self, user_ids):
+                return None
+
+        generator = NoSnapshot(build_menu_reports(), MENU_SCHEMA)
+        generator.generate_sql(link_mode="replace")
+        executable = "\n".join(executable_part(generator.rollback_sql))
+        self.assertNotIn("SYS_USR_MODULE", executable)
+        self.assertIn("menu anterior de cada usuario", generator.rollback_sql)
 
 if __name__ == "__main__":
     unittest.main()
