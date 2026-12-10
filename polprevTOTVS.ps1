@@ -2,7 +2,13 @@ $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $python = Get-Command python -ErrorAction SilentlyContinue
 if (-not $python) {
-    Write-Error "Python nao encontrado. Instale o Python 3.8+ e adicione ao PATH."
+    Write-Error "Python nao encontrado. Instale o Python 3.10+ e adicione ao PATH."
+    exit 1
+}
+
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Python 3.10+ e necessario. Versao encontrada: $(python --version)"
     exit 1
 }
 

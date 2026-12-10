@@ -384,7 +384,7 @@ No modo `organizational_layer`, a opção `6` gera apenas os arquivos em `output
 
 ## Pré-requisitos
 
-- **Python** 3.8+
+- **Python** 3.10+ (testado em 3.10 e 3.14 no CI)
 - **pyodbc** 5.0+
 - **ODBC Driver 17 for SQL Server** (ou superior)
 - **Banco Protheus** com as tabelas de sistema acessíveis

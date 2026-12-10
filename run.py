@@ -2,6 +2,9 @@
 # -*- coding: utf-8 -*-
 import sys
 import os
+
+if sys.version_info < (3, 10):
+    sys.exit("polprevTOTVS requer Python 3.10 ou superior.")
 import json
 import atexit
 import fnmatch
